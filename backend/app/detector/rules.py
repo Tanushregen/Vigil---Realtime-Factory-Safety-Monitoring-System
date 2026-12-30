@@ -14,7 +14,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from app.db import SessionLocal, SafetyPrompt, CameraGroupMember
-from app.detector import config
+from app.detector import config, engine
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,8 @@ class Rule:
     schedule: tuple[str, str] | None = None     # ("22:00", "05:00") local time, may cross midnight
     zone: str | None = None                      # snake_case zone name the person must stand in
     duration_sec: int = 0                        # the violation must last this long
+    plan: "engine.Plan | None" = None            # set when code decides this rule
+    objects: tuple[str, ...] = ()                # things the rule names (sample collection)
 
     def in_schedule(self, now: datetime | None = None) -> bool:
         """True when the rule applies at this moment (always, without a schedule)."""
@@ -49,7 +51,8 @@ class Rule:
 def _from_row(p) -> Rule:
     """A Rule from a SafetyPrompt row. A compiled form counts only when it is confirmed
     and still describes the current text."""
-    schedule = zone = None
+    schedule = zone = plan = None
+    objects: tuple[str, ...] = ()
     duration = 0
     if p.compiled:
         try:
@@ -59,9 +62,15 @@ def _from_row(p) -> Rule:
                 schedule = (s["start"], s["end"]) if s else None
                 zone = c.get("zone") or None
                 duration = max(0, int(c.get("duration_sec") or 0))
+                objects = tuple(sorted({x["object"] for x in c.get("checks") or []
+                                        if x.get("object") and x["object"] != "person"
+                                        and x.get("primitive") != "state"}))
+                # only rules confirmed as code-decided; older ones stay with the model
+                if config.CODE_RULES and c.get("decided_by") == "code":
+                    plan = engine.plan(c.get("checks"), c.get("fallback_question"))
         except (ValueError, KeyError, TypeError):
             logger.warning("rule %s has an unreadable compiled form, ignored", p.id)
-    return Rule(p.id, p.title, p.text.strip(), p.prompt_type, schedule, zone, duration)
+    return Rule(p.id, p.title, p.text.strip(), p.prompt_type, schedule, zone, duration, plan, objects)
 
 
 def resolve_rules(camera_id: int) -> list[Rule]:

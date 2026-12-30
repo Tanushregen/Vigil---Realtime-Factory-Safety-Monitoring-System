@@ -1,4 +1,4 @@
-"""Violation detector: local pose + tracking, Meta model judges each camera's own rules.
+"""Violation detector: local pose + tracking, Claude judges each camera's own rules.
 
     start_detectors()      start a worker for every camera with analysis enabled
     stop_detector(id)      stop one camera's worker
@@ -21,12 +21,12 @@ _logged_none_enabled = False
 def start_detectors() -> None:
     """Idempotent: safe to call repeatedly (it is called from the recovery loop)."""
     global _warned_no_key, _logged_none_enabled
-    from app.detector import config, meta_client
+    from app.detector import config, llm_client
     from app.detector.worker import CameraWorker
 
-    if not meta_client.is_configured() and not config.FALL_DETECTION:
+    if not llm_client.is_configured() and not config.FALL_DETECTION:
         if not _warned_no_key:
-            logger.warning("[detector] META_API_KEY is not set - violation detection is OFF")
+            logger.warning("[detector] ANTHROPIC_API_KEY is not set - violation detection is OFF")
             _warned_no_key = True
         return
 

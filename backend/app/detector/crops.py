@@ -1,4 +1,4 @@
-"""Cut the images that are sent to the Meta model (plain OpenCV, no model).
+"""Cut the images that are sent to Claude (plain OpenCV, no model).
 
 Crops are taken from the full-resolution frame, so small things like a hardhat
 or a glove keep their detail. Head and torso regions come from the real pose

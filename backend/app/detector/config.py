@@ -26,22 +26,24 @@ def _float(name: str, default: float) -> float:
         return default
 
 
-# --- Meta model API (OpenAI-compatible chat/completions) ---------------------
-META_API_KEY = _str("META_API_KEY") or _str("META_LLAMA_API_KEY")
-META_API_URL = (_str("META_API_URL") or _str("META_LLAMA_API_URL")
-                or "https://api.llama.com/compat/v1").rstrip("/")
-META_MODEL = (_str("META_MODEL") or _str("META_LLAMA_MODEL")
-              or "Llama-4-Maverick-17B-128E-Instruct-FP8")
-# Rule compiling can use its own key (and URL / model) so it never shares the live
-# scans' rate limit. Anything left empty falls back to the META_* value.
-COMPILER_API_KEY = _str("COMPILER_API_KEY")
-COMPILER_API_URL = _str("COMPILER_API_URL")
-COMPILER_MODEL = _str("COMPILER_MODEL")
+# --- Claude (Anthropic API) ---------------------------------------------------
+ANTHROPIC_API_KEY = _str("ANTHROPIC_API_KEY")
+# One model per job: fast for live scans, stronger for the second look, the most
+# capable for turning a rule into its structured form.
+SCAN_MODEL = _str("LLM_SCAN_MODEL", "claude-haiku-5-5")
+VERIFY_MODEL = _str("LLM_VERIFY_MODEL", "claude-sonnet-5-6")
+COMPILER_MODEL = _str("LLM_COMPILER_MODEL", "claude-opus-5-6")
+# Effort: low | medium | high. Higher is slower and costs more.
+SCAN_EFFORT = _str("LLM_SCAN_EFFORT", "low")
+VERIFY_EFFORT = _str("LLM_VERIFY_EFFORT", "medium")
+COMPILER_EFFORT = _str("LLM_COMPILER_EFFORT", "medium")
 
-META_TIMEOUT = _float("META_TIMEOUT_SECONDS", 25.0)
-META_RETRIES = _int("META_RETRIES", 2)
-# Max Meta API calls running at the same time across ALL cameras.
-META_MAX_PARALLEL = _int("META_MAX_PARALLEL", 4)
+LLM_TIMEOUT = _float("LLM_TIMEOUT_SECONDS", 60.0)
+LLM_CONNECT_TIMEOUT = _float("LLM_CONNECT_TIMEOUT_SECONDS", 5.0)   # opening the connection only
+LLM_RETRIES = _int("LLM_RETRIES", 2)
+LLM_MAX_TOKENS = _int("LLM_MAX_TOKENS", 16000)
+# Max Claude calls running at the same time across ALL cameras.
+LLM_MAX_PARALLEL = _int("LLM_MAX_PARALLEL", 4)
 
 # --- Local pose model + tracker ----------------------------------------------
 # Weights live in backend/models/ and are downloaded there on first use.
@@ -53,11 +55,38 @@ POSE_IMGSZ = _int("DETECTOR_IMGSZ", 640)
 POSE_CONF = _float("DETECTOR_CONF", 0.35)
 DETECT_FPS = _float("DETECTOR_FPS", 4.0)    # max local detections/second per camera
 
+# --- Local object detectors (ONNX Runtime) and the code rule engine -----------
+CODE_RULES = _str("DETECTOR_CODE_RULES", "1") in ("1", "true", "yes")
+OPEN_MODEL = _str("DETECTOR_OPEN_MODEL", "yoloe-26s-seg.pt")     # any object by name
+COCO_MODEL = _str("DETECTOR_COCO_MODEL", "yolo26n.pt")           # everyday objects
+OBJECT_IMGSZ = _int("DETECTOR_OBJECT_IMGSZ", 640)
+OBJECT_CONF = _float("DETECTOR_OBJECT_CONF", 0.2)          # lowest score kept
+OBJECT_FPS = _float("DETECTOR_OBJECT_FPS", 1.0)            # object detections/second per camera
+CODE_MIN_SCORE = _float("DETECTOR_CODE_MIN_SCORE", 0.35)   # default score a code hit needs
+# Code rules are also shown to the cloud model this often, to catch what the local
+# detector cannot see (0 = never).
+SWEEP_SECONDS = _float("DETECTOR_SWEEP_SECONDS", 120.0)
+
+# Code hits on objects below this score are double-checked by the cloud model.
+CODE_CLEAR_SCORE = _float("DETECTOR_CODE_CLEAR_SCORE", 0.6)
+
+# --- Learning from reviews ----------------------------------------------------
+BANDIT = _str("LEARNING_THRESHOLDS", "1") in ("1", "true", "yes")
+BANDIT_MIN_REVIEWS = _int("LEARNING_MIN_REVIEWS", 10)      # verdicts before tuning starts
+COLLECT_SAMPLES = _str("LEARNING_SAMPLES", "1") in ("1", "true", "yes")
+MAX_SAMPLES = _int("LEARNING_MAX_SAMPLES", 2000)
+SAMPLE_SECONDS = _float("LEARNING_SAMPLE_SECONDS", 3600.0)  # a frame without an alert (0 = none)
+MIN_TRAIN = _int("LEARNING_MIN_TRAIN", 30)                 # labelled examples to train on
+MIN_TEST = _int("LEARNING_MIN_TEST", 8)                    # ... and to test on
+
 # --- Optional: SAM 2.1 cuts each person out before the cloud model sees the crop ---
 # Off by default. Weights download to backend/models/ on first use.
 SEGMENT = _str("DETECTOR_SEGMENT", "0") in ("1", "true", "yes")
 SAM_MODEL = _str("DETECTOR_SAM_MODEL", str(_MODELS_DIR / "sam2.1_t.pt"))
 SEGMENT_DIM = _float("DETECTOR_SEGMENT_DIM", 0.2)   # brightness kept outside the person
+
+# --- What the cameras watch: "industrial" or "office" (app/site.py) -----------
+SITE_TYPE = _str("SITE_TYPE", "industrial").strip().lower()
 
 # --- Scene log: zones, dwell time, PPE and gate state, saved to the database ---
 SCENE_LOG = _str("SCENE_LOG", "1") in ("1", "true", "yes")
@@ -106,8 +135,10 @@ RECORDING_ENABLED = _str("RECORDING_ENABLED", "1") in ("1", "true", "yes")
 LOCAL_TZ = _str("VIGIL_LOCAL_TZ", "Asia/Kolkata")
 
 # --- Cost of the cloud model (USD per million tokens; 0 = not set, no cost shown)
-META_PRICE_IN = _float("META_PRICE_IN_PER_M", 0.0)
-META_PRICE_OUT = _float("META_PRICE_OUT_PER_M", 0.0)
+LLM_PRICE_IN = _float("LLM_PRICE_IN_PER_M", 0.0)
+LLM_PRICE_OUT = _float("LLM_PRICE_OUT_PER_M", 0.0)
+LLM_VERIFY_PRICE_IN = _float("LLM_VERIFY_PRICE_IN_PER_M", 0.0)    # the clip check's model
+LLM_VERIFY_PRICE_OUT = _float("LLM_VERIFY_PRICE_OUT_PER_M", 0.0)
 
 # --- Local fall alert (no cloud call). Off by default: only user rules fire. --
 FALL_DETECTION = _str("DETECTOR_FALL_DETECTION", "0") in ("1", "true", "yes")

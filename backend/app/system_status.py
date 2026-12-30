@@ -17,7 +17,8 @@ import httpx
 
 from app import notify, storage
 from app.db import Camera, CameraZone, SessionLocal
-from app.detector import config, get_status, meta_client
+from app.detector import config, get_status, llm_client
+from app.go2rtc import GO2RTC_API
 
 logger = logging.getLogger(__name__)
 
@@ -34,8 +35,6 @@ def _with_timeout(fn, seconds: float):
     return _pool.submit(fn).result(timeout=seconds)
 
 
-def _host(url: str) -> str:
-    return urlparse(url).netloc or url
 
 
 def _commit() -> str | None:
@@ -57,10 +56,10 @@ def _duration(seconds: float) -> str:
 
 # ------------------------------------------------------------------ individual checks
 def _model_check(cameras: list[dict]) -> dict:
-    if not meta_client.is_configured():
+    if not llm_client.is_configured():
         return _check("model", "Vision model", "error",
-                      "META_API_KEY is not set, so violation detection is off.")
-    where = f"{config.META_MODEL} via {_host(config.META_API_URL)}"
+                      "ANTHROPIC_API_KEY is not set, so violation detection is off.")
+    where = f"{config.SCAN_MODEL} via the Anthropic API"
     failing = [c for c in cameras if (c["detector"].get("consecutive_failures") or 0) >= 3]
     if failing:
         return _check("model", "Vision model", "error",
@@ -73,10 +72,8 @@ def _model_check(cameras: list[dict]) -> dict:
 
 
 def _compiler_check() -> dict:
-    if config.COMPILER_API_KEY:
-        return _check("compiler", "Rule compiler", "ok", "Uses its own API key.")
-    if meta_client.is_configured():
-        return _check("compiler", "Rule compiler", "ok", "Shares the vision model key (no separate COMPILER_API_KEY).")
+    if llm_client.is_configured():
+        return _check("compiler", "Rule compiler", "ok", f"Uses {config.COMPILER_MODEL}.")
     return _check("compiler", "Rule compiler", "error", "No API key, so rules cannot be compiled.")
 
 
@@ -97,7 +94,7 @@ def _storage_check() -> dict:
 
 def _go2rtc_check() -> dict:
     try:
-        response = httpx.get("http://127.0.0.1:1984/api/streams", timeout=2)
+        response = httpx.get(f"{GO2RTC_API}/api/streams", timeout=2)
         response.raise_for_status()
         return _check("go2rtc", "Camera streams (go2rtc)", "ok", f"Running, {len(response.json())} stream(s) registered.")
     except Exception as e:

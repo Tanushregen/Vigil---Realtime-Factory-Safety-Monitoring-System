@@ -17,6 +17,7 @@ import {
   Video,
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
+import { useSite } from '../site'
 import './AddDvr.css'
 
 // Label with an icon in the left gutter; the control sits under the label
@@ -31,6 +32,7 @@ function Field({ icon: Icon, label, wide = false, children }) {
 }
 
 function AddDvr({ onOpenAlerts }) {
+  const site = useSite()
   const [mode, setMode] = useState('dvr')
   const [showPassword, setShowPassword] = useState(false)
 
@@ -157,7 +159,7 @@ function AddDvr({ onOpenAlerts }) {
       <PageHeader
         icon={mode === 'dvr' ? ServerCog : Video}
         title="Add Camera"
-        subtitle="Connect a factory DVR/NVR or add an individual RTSP camera."
+        subtitle={`Connect ${site.place === 'office' ? 'an office' : 'a factory'} DVR/NVR or add an individual RTSP camera.`}
         crumbs={['VIGIL', 'Add DVR / NVR']}
         onOpenAlerts={onOpenAlerts}
       />
@@ -193,7 +195,7 @@ function AddDvr({ onOpenAlerts }) {
               name="name"
               value={formData.name}
               onChange={handleChange}
-              placeholder="Main Factory DVR"
+              placeholder={site.dvrExample}
               required
             />
           </Field>
@@ -313,13 +315,9 @@ function AddDvr({ onOpenAlerts }) {
               onChange={handleManualChange}
             >
               <option value="">Select Zone</option>
-              <option value="Shop floor">Shop floor</option>
-              <option value="Press area">Press area</option>
-              <option value="Gate">Gate</option>
-              <option value="Storage">Storage</option>
-              <option value="Fire exit">Fire exit</option>
-              <option value="Office">Office</option>
-              <option value="Other">Other</option>
+              {site.locations.map(item => (
+                <option key={item} value={item}>{item}</option>
+              ))}
             </select>
           </Field>
 

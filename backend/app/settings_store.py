@@ -12,6 +12,7 @@ import json
 import logging
 from datetime import datetime
 
+from app import site
 from app.db import AppSetting, SessionLocal
 from app.detector import config
 
@@ -24,6 +25,10 @@ class SettingError(ValueError):
 
 # key, config attribute, kind, label, help, group, (min, max)
 _SPECS = [
+    # --- what the cameras watch
+    ("site_type", "SITE_TYPE", "choice", "Site type",
+     "Sets what the AI is told about your cameras, the wording on screen, and whether PPE is checked.",
+     "site", None),
     # --- how sure the system must be before it raises an alert
     ("min_confidence", "MIN_CONFIDENCE", "int", "Minimum confidence",
      "A finding below this confidence (0-100) is ignored.", "detection", (0, 100)),
@@ -57,7 +62,7 @@ _SPECS = [
     ("scene_alert_confirm", "SCENE_ALERT_CONFIRM", "int", "Readings in a row (PPE, gates)",
      "A missing PPE item or a blocked gate must be seen this many scans in a row.", "scene", (1, 5)),
     ("scene_ppe", "SCENE_PPE", "list", "PPE items to check",
-     "Comma separated, for example: helmet, vest, gloves.", "scene", None),
+     "Industrial sites only. Comma separated, for example: helmet, vest, gloves.", "scene", None),
     # --- storage and retention
     ("clip_retention_days", "CLIP_RETENTION_DAYS", "int", "Keep alert clips for (days)",
      "Older alerts and their clips are deleted for good. 0 = keep forever.", "storage", (0, 3650)),
@@ -74,6 +79,7 @@ SPECS = [
     for key, attr, kind, label, hint, group, limits in _SPECS
 ]
 BY_KEY = {spec["key"]: spec for spec in SPECS}
+BY_KEY["site_type"]["options"] = [{"value": key, "label": p["label"]} for key, p in site.PROFILES.items()]
 
 # What each value is without any saved change (the .env value or the built-in default)
 DEFAULTS = {spec["key"]: getattr(config, spec["attr"]) for spec in SPECS}
@@ -94,6 +100,11 @@ def coerce(spec: dict, raw):
         if str(raw).strip().lower() in ("0", "false", "no", "off"):
             return False
         raise SettingError(f"{label}: must be on or off")
+    if kind == "choice":
+        value = str(raw).strip().lower()
+        if value not in [option["value"] for option in spec["options"]]:
+            raise SettingError(f"{label}: unknown choice")
+        return value
     if kind == "list":
         items = raw if isinstance(raw, list) else str(raw).split(",")
         clean = []
@@ -146,6 +157,7 @@ def snapshot(groups: set[str] | None = None) -> list[dict]:
             "key": spec["key"], "label": spec["label"], "help": spec["help"],
             "group": spec["group"], "kind": spec["kind"], "min": spec["min"], "max": spec["max"],
             "value": _clone(value), "default": _clone(default), "changed": value != default,
+            "options": spec.get("options"),
         })
     return out
 

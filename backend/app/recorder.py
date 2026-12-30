@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.db import SessionLocal, Camera
+from app.go2rtc import GO2RTC_RTSP
 from app import storage
 
 logger = logging.getLogger(__name__)
@@ -82,7 +83,7 @@ def _build_cmd(camera_id: int) -> list[str]:
     return [
         FFMPEG_BIN, "-hide_banner", "-loglevel", "error",
         "-rtsp_transport", "tcp",
-        "-i", f"rtsp://127.0.0.1:8554/cam{camera_id}",
+        "-i", f"{GO2RTC_RTSP}/cam{camera_id}",
         "-map", "0:v:0", "-map", "0:a:0?",
         "-c:v", "copy", "-c:a", "aac",
         "-f", "segment",

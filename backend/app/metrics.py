@@ -79,6 +79,33 @@ def record_check(camera_id: int, rejected: bool) -> None:
         db.close()
 
 
+def record_verify_usage(camera_id: int, usage: dict) -> None:
+    """Add the tokens one clip check used, also when its answer was unusable. Never raises."""
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    if not (prompt or completion):
+        return
+    hour = _hour_start(datetime.now(timezone.utc).replace(tzinfo=None))
+    db = SessionLocal()
+    try:
+        row = (db.query(ScanStat)
+               .filter(ScanStat.camera_id == camera_id, ScanStat.hour == hour).first())
+        if row is None:
+            row = ScanStat(camera_id=camera_id, hour=hour, scans=0, failures=0, skipped=0,
+                           latency_ms_sum=0, latency_ms_max=0, prompt_tokens=0,
+                           completion_tokens=0, checked=0, rejected=0,
+                           verify_prompt_tokens=0, verify_completion_tokens=0)
+            db.add(row)
+        row.verify_prompt_tokens += prompt
+        row.verify_completion_tokens += completion
+        db.commit()
+    except Exception:
+        db.rollback()
+        logger.warning("[metrics] could not count a clip check's tokens", exc_info=True)
+    finally:
+        db.close()
+
+
 def _percentile(values: list[int], q: float):
     if not values:
         return None
@@ -91,12 +118,19 @@ def _ratio(numerator: int, denominator: int):
     return round(numerator / denominator, 4) if denominator else None
 
 
-def cost_usd(prompt_tokens: int, completion_tokens: int):
-    """None when the prices are not set (META_PRICE_IN_PER_M / META_PRICE_OUT_PER_M)."""
-    if not (config.META_PRICE_IN or config.META_PRICE_OUT):
+def cost_usd(prompt_tokens: int, completion_tokens: int,
+             verify_prompt_tokens: int = 0, verify_completion_tokens: int = 0):
+    """None when a price that is needed is not set (LLM_PRICE_* for scans,
+    LLM_VERIFY_PRICE_* for clip checks): a partial total would look complete."""
+    if not (config.LLM_PRICE_IN or config.LLM_PRICE_OUT):
         return None
-    return round(prompt_tokens / 1e6 * config.META_PRICE_IN
-                 + completion_tokens / 1e6 * config.META_PRICE_OUT, 4)
+    if ((verify_prompt_tokens or verify_completion_tokens)
+            and not (config.LLM_VERIFY_PRICE_IN or config.LLM_VERIFY_PRICE_OUT)):
+        return None
+    return round((prompt_tokens * config.LLM_PRICE_IN
+                  + completion_tokens * config.LLM_PRICE_OUT
+                  + verify_prompt_tokens * config.LLM_VERIFY_PRICE_IN
+                  + verify_completion_tokens * config.LLM_VERIFY_PRICE_OUT) / 1e6, 4)
 
 
 def summary(since_hours: int = 24, camera_id: int | None = None) -> dict:
@@ -128,6 +162,7 @@ def summary(since_hours: int = 24, camera_id: int | None = None) -> dict:
                 "scans": 0, "failures": 0, "skipped": 0,
                 "scan_ms_sum": 0, "prompt_tokens": 0, "completion_tokens": 0,
                 "checked": 0, "rejected": 0,
+                "verify_prompt_tokens": 0, "verify_completion_tokens": 0,
             })
 
         for v in violations.all():
@@ -155,6 +190,8 @@ def summary(since_hours: int = 24, camera_id: int | None = None) -> dict:
             e["completion_tokens"] += s.completion_tokens
             e["checked"] += s.checked or 0
             e["rejected"] += s.rejected or 0
+            e["verify_prompt_tokens"] += s.verify_prompt_tokens or 0
+            e["verify_completion_tokens"] += s.verify_completion_tokens or 0
     finally:
         db.close()
 
@@ -162,6 +199,8 @@ def summary(since_hours: int = 24, camera_id: int | None = None) -> dict:
     for cid in sorted(per):
         e = per[cid]
         reviewed = e["true_alerts"] + e["false_alerts"]
+        cost = cost_usd(e["prompt_tokens"], e["completion_tokens"],
+                        e["verify_prompt_tokens"], e["verify_completion_tokens"])
         cameras_out.append({
             "camera_id": cid,
             "camera_name": e["camera_name"],
@@ -183,11 +222,10 @@ def summary(since_hours: int = 24, camera_id: int | None = None) -> dict:
             "motion_gating_saved": _ratio(e["skipped"], e["skipped"] + e["scans"]),
             "borderline_checked": e["checked"],
             "borderline_rejected": e["rejected"],
-            "prompt_tokens": e["prompt_tokens"],
-            "completion_tokens": e["completion_tokens"],
-            "cost_usd": cost_usd(e["prompt_tokens"], e["completion_tokens"]),
-            "cost_per_day_usd": (round(c / days, 4) if (c := cost_usd(
-                e["prompt_tokens"], e["completion_tokens"])) is not None else None),
+            "prompt_tokens": e["prompt_tokens"] + e["verify_prompt_tokens"],
+            "completion_tokens": e["completion_tokens"] + e["verify_completion_tokens"],
+            "cost_usd": cost,
+            "cost_per_day_usd": round(cost / days, 4) if cost is not None else None,
         })
 
     def total(key):
@@ -197,7 +235,7 @@ def summary(since_hours: int = 24, camera_id: int | None = None) -> dict:
     t_prompt, t_completion = total("prompt_tokens"), total("completion_tokens")
     return {
         "since_hours": since_hours,
-        "cost_prices_set": bool(config.META_PRICE_IN or config.META_PRICE_OUT),
+        "cost_prices_set": bool(config.LLM_PRICE_IN or config.LLM_PRICE_OUT),
         "totals": {
             "alerts": total("alerts"),
             "reviewed": t_true + t_false,
@@ -211,7 +249,10 @@ def summary(since_hours: int = 24, camera_id: int | None = None) -> dict:
             "borderline_rejected": total("borderline_rejected"),
             "prompt_tokens": t_prompt,
             "completion_tokens": t_completion,
-            "cost_usd": cost_usd(t_prompt, t_completion),
+            # None if any camera's cost is unknown, rather than a partial sum
+            "cost_usd": (round(total("cost_usd"), 4)
+                         if cost_usd(0, 0) is not None
+                         and all(c["cost_usd"] is not None for c in cameras_out) else None),
         },
         "cameras": cameras_out,
     }

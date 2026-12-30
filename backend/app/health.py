@@ -6,10 +6,9 @@ from datetime import datetime
 import httpx
 
 from app.db import SessionLocal, Camera, CameraHealthHistory
+from app.go2rtc import GO2RTC_API
 
 logger = logging.getLogger(__name__)
-
-GO2RTC_API = "http://127.0.0.1:1984"
 
 
 async def check_camera_health():

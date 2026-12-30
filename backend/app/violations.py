@@ -190,6 +190,9 @@ def record_violation(
                 clip_key=clip_key,
                 metadata_key=metadata_key,
                 latency_ms=latency_ms,
+                score=(extra or {}).get("score"),
+                decided_by=(extra or {}).get("decided_by"),
+                sample_id=(extra or {}).get("sample_id"),
                 zone_id=(scene_ref or {}).get("zone_id"),
                 visit_id=(scene_ref or {}).get("visit_id"),
             )

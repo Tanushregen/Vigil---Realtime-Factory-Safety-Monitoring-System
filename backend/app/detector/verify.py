@@ -16,7 +16,7 @@ from dataclasses import dataclass
 import cv2
 
 from app import annotate, clips
-from app.detector import config, crops, judge, meta_client, trail
+from app.detector import config, crops, judge, llm_client, trail
 from app.detector.rules import Rule
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ class Verdict:
 
 
 def is_borderline(confidence: int) -> bool:
-    return config.VERIFY and meta_client.is_configured() and confidence < config.VERIFY_BELOW
+    return config.VERIFY and llm_client.is_configured() and confidence < config.VERIFY_BELOW
 
 
 def _frames(camera_id: int, clip: dict, target_id: int | None, count: int) -> list[str]:
@@ -97,9 +97,9 @@ Reply with JSON only: {{"isViolated":<true|false>,"confidence":<50-100>,"explana
     parts = [{"type": "text", "text": text}]
     for i, b64 in enumerate(frames_b64, 1):
         parts.append({"type": "text", "text": f"Frame {i} of {len(frames_b64)}"})
-        parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        parts.append(llm_client.image_block(b64))
 
-    data = judge._parse_json(meta_client.chat(judge.SYSTEM, parts))
+    data = judge._parse_json(llm_client.chat_verify(judge.system_prompt(), parts))
     violated = data.get("isViolated")
     try:
         conf = max(0, min(100, int(float(data.get("confidence", 0)))))

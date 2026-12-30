@@ -8,12 +8,12 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
-from app import clips, recorder, retention, settings_store, system_status
+from app import clips, recorder, retention, settings_store, site, system_status
 from app.auth.dependencies import require_admin
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
-DETECTION_GROUPS = {"detection", "borderline", "scene"}
+DETECTION_GROUPS = {"site", "detection", "borderline", "scene"}
 STORAGE_GROUPS = {"storage"}
 
 
@@ -30,6 +30,13 @@ def _save(values: dict, groups: set[str]) -> list[dict]:
         return settings_store.update(values, groups)
     except settings_store.SettingError as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+
+# ---------------------------------------------------------------- site
+@router.get("/site")
+def get_site():
+    """What the screens need to word themselves."""
+    return {"type": site.site_type(), "label": site.profile()["label"]}
 
 
 # ---------------------------------------------------------------- detection

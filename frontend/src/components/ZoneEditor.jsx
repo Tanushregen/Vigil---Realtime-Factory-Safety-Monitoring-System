@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { DoorOpen, Layers, MapPin, Pencil, RefreshCw, Trash2, Undo2 } from 'lucide-react'
 import './ZoneEditor.css'
+import { useSite } from '../site'
 
 const KINDS = [
   { value: 'area', label: 'Area', hint: 'a work area, such as the press area' },
@@ -16,6 +17,7 @@ function polygonPoints(polygon) {
 
 // Draw named zones (areas, gates, exits) on a camera's picture
 function ZoneEditor({ cameraId }) {
+  const site = useSite()
   const [zones, setZones] = useState([])
   const [points, setPoints] = useState([])
   const [drawing, setDrawing] = useState(false)
@@ -278,7 +280,7 @@ function ZoneEditor({ cameraId }) {
             <input
               value={form.name}
               onChange={event => setForm({ ...form, name: event.target.value })}
-              placeholder="e.g. Press area"
+              placeholder={site.zoneExample}
               maxLength={60}
               required
               autoFocus

@@ -3,7 +3,7 @@
 FAST loop (this thread, a few times a second, local):
     latest frame -> pose model -> ByteTrack -> posture
 SLOW path (shared thread pool, one scan in flight per camera):
-    frame + crops + this camera's rules -> Meta model -> confirm -> record violation
+    frame + crops + this camera's rules -> Claude -> confirm -> record violation
 
 The slow path never blocks the fast loop, and a camera's rules, tracker,
 confirmation state and cooldowns are private to its worker.
@@ -18,19 +18,21 @@ import cv2
 import numpy as np
 
 from app import frames, metrics
-from app.detector import config, judge, meta_client, trail, verify
-from app.detector.confirm import Confirmer
+from app import site
+from app.detector import config, engine, judge, llm_client, objects, trail, verify
+from app.detector.confirm import Confirmed, Confirmer
 from app.detector.rules import Rule, resolve_rules
 from app.detector.scene import SceneTracker
 from app.rule_compiler import normalize_name
 from app.zones import feet_point, load_zones
+from app.learning import dataset, thresholds
 from app.detector.tracking import CameraTracker, Person
 
 logger = logging.getLogger(__name__)
 
-# Shared by all cameras; the real API concurrency limit is in meta_client.
+# Shared by all cameras; the real API concurrency limit is in llm_client.
 _verify_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="vigil-verify")
-_scan_pool = ThreadPoolExecutor(max_workers=max(4, config.META_MAX_PARALLEL * 2),
+_scan_pool = ThreadPoolExecutor(max_workers=max(4, config.LLM_MAX_PARALLEL * 2),
                                 thread_name_prefix="detector-scan")
 
 RULES_CACHE_SECONDS = 5.0
@@ -49,7 +51,12 @@ class CameraWorker(threading.Thread):
         self.stop_event = threading.Event()
 
         self._tracker = CameraTracker()
-        self._confirmer = Confirmer()
+        self._confirmer = Confirmer()               # the model's answers
+        self._code_confirmer = Confirmer()          # rules decided in code
+        self._next_code_at = 0.0
+        self._next_sweep_at = 0.0
+        self._next_sample_at = time.time() + 60.0
+        self._last_detections: list = []
         self._scene = SceneTracker(camera_id)
         self._zones: list = []
         self._zones_at = 0.0
@@ -72,7 +79,7 @@ class CameraWorker(threading.Thread):
         self.status = {
             "people": 0, "rules": 0, "scans_ok": 0, "scans_failed": 0,
             "consecutive_failures": 0, "last_error": None, "last_scan_at": None,
-            "last_summary": None, "violations_raised": 0,
+            "last_summary": None, "violations_raised": 0, "code_rules": 0,
         }
 
     # ------------------------------------------------------------------ fast loop
@@ -116,8 +123,15 @@ class CameraWorker(threading.Thread):
 
                 if config.FALL_DETECTION:
                     self._check_falls(people)
-                if rules or zones:
-                    self._maybe_scan(frame, people, rules, last_ts, zones)
+                code_rules, model_rules = self._split_rules(rules, zones)
+                self.status["code_rules"] = len(code_rules)
+                if code_rules:
+                    self._check_code(frame, people, code_rules, last_ts, zones)
+                self._maybe_sample(frame, rules)
+                sweep = (code_rules if config.SWEEP_SECONDS > 0
+                         and time.time() >= self._next_sweep_at else [])
+                if model_rules or sweep or site.scan_needed_for(zones):
+                    self._maybe_scan(frame, people, model_rules, last_ts, zones, sweep)
             except Exception:
                 logger.exception("[detector] cam%s: loop error", self.camera_id)
                 self.stop_event.wait(2.0)
@@ -179,10 +193,70 @@ class CameraWorker(threading.Thread):
             self.status["zones"] = len(self._zones)
         return self._zones
 
+    # ------------------------------------------------------------------ code rules
+    def _split_rules(self, rules: list[Rule], zones: list):
+        """(decided in code, sent to the model). A code rule goes to the model while
+        its detector is not ready, or when its zone is not drawn on this camera."""
+        drawn = {normalize_name(z.name) for z in zones}
+        code, model = [], []
+        for r in rules:
+            ok = (r.plan is not None
+                  and (not r.zone or normalize_name(r.zone) in drawn)
+                  and (not r.plan.objects or objects.detectors.ready(r.plan.objects)))
+            (code if ok else model).append(r)
+        return code, model
+
+    def _check_code(self, frame: np.ndarray, people: list[Person], rules: list[Rule],
+                    frame_ts: float, zones: list):
+        now = time.time()
+        if now < self._next_code_at:
+            return
+        self._next_code_at = now + 1.0 / max(0.05, config.OBJECT_FPS)
+        wanted = frozenset().union(*(r.plan.objects for r in rules))
+        found = objects.detectors.detect(frame, wanted) if wanted else []
+        self._last_detections = found
+
+        by_name = {normalize_name(z.name): z for z in zones}
+        hits = []
+        for r in rules:
+            zone = by_name.get(normalize_name(r.zone)) if r.zone else None
+            hits.extend(engine.evaluate(r.id, r.plan, people, found, zone, frame.shape))
+
+        confirmed = self._code_confirmer.update(
+            rules, [p.track_id for p in people], hits,
+            floor=lambda r: thresholds.threshold(self.camera_id, r, "code"))
+        raised = set()
+        for c in confirmed:
+            if c.rule.id in raised and c.target_id is not None:
+                continue
+            raised.add(c.rule.id)
+            needed = thresholds.threshold(self.camera_id, c.rule, "code")
+            others = [h for h in hits
+                      if h.rule_id == c.rule.id and h.target_id is not None
+                      and h.target_id != c.target_id and h.confidence >= needed]
+            doubtful = engine.needs_check(c.rule.plan, found) or (
+                bool(c.rule.plan.objects)
+                and c.hit.confidence < config.CODE_CLEAR_SCORE * 100)
+            if doubtful and config.VERIFY:
+                _verify_pool.submit(self._verify_then_raise, c, frame, people,
+                                    frame_ts, others)
+            else:
+                self._raise_violation(c, frame, people, frame_ts, others)
+
+    def _maybe_sample(self, frame: np.ndarray, rules: list[Rule]):
+        """Now and then keep a frame with no alert, so misses can be labelled."""
+        if not config.SAMPLE_SECONDS or time.time() < self._next_sample_at:
+            return
+        self._next_sample_at = time.time() + config.SAMPLE_SECONDS
+        named = {o for r in rules for o in r.objects}
+        dataset.save(frame, self.camera_id, None, named,
+                     [d for d in self._last_detections if d.name in named], "background")
+
     # ------------------------------------------------------------------ gate
     def _maybe_scan(self, frame: np.ndarray, people: list[Person], rules: list[Rule],
-                    frame_ts: float, zones: list):
-        if not rules and not people and not any(z.kind in ("gate", "exit") for z in zones):
+                    frame_ts: float, zones: list, sweep: list = ()):
+        if not rules and not sweep and not people \
+                and not any(z.kind in ("gate", "exit") for z in zones):
             return                      # no rule to judge and nothing for the scene log
         now = time.time()
         with self._lock:
@@ -204,7 +278,9 @@ class CameraWorker(threading.Thread):
                     self._last_posture_event = now
             self._known_postures = current
 
-            if people:
+            if sweep:
+                go = due
+            elif people:
                 go = due or (event and now - self._last_scan_started >= config.EVENT_MIN_GAP)
             else:
                 go = due and self._scene_changed(frame)
@@ -215,11 +291,13 @@ class CameraWorker(threading.Thread):
                 return
 
             self._inflight = True
+            if sweep:
+                self._next_sweep_at = now + config.SWEEP_SECONDS
             self._last_scan_started = now
             self._next_scan_at = now + (config.SCAN_INTERVAL if people else config.IDLE_INTERVAL)
 
         _scan_pool.submit(self._scan, frame, _snapshot(people), list(rules), frame_ts,
-                          list(zones))
+                          list(zones), list(sweep))
 
     def _scene_changed(self, frame: np.ndarray) -> bool:
         gray = cv2.cvtColor(cv2.resize(frame, (96, 54)), cv2.COLOR_BGR2GRAY)
@@ -230,24 +308,32 @@ class CameraWorker(threading.Thread):
 
     # ------------------------------------------------------------------ slow path
     def _scan(self, frame: np.ndarray, people: list[Person], rules: list[Rule],
-              frame_ts: float, zones: list):
+              frame_ts: float, zones: list, sweep: list = ()):
         started = time.time()
+        llm_client.reset_usage()        # so a failure never counts an earlier scan's tokens
         try:
-            result = judge.judge(frame, people, rules, zones)
-        except (meta_client.MetaError, ValueError, KeyError) as e:
-            metrics.record_scan(self.camera_id, False, time.time() - started)
+            result = judge.judge(frame, people, rules + list(sweep), zones)
+        except (llm_client.LLMError, ValueError, KeyError) as e:
+            metrics.record_scan(self.camera_id, False, time.time() - started,
+                                llm_client.last_usage())
             self._scan_failed(e)
             return
         except Exception as e:
             logger.exception("[detector] cam%s: scan crashed", self.camera_id)
-            metrics.record_scan(self.camera_id, False, time.time() - started)
+            metrics.record_scan(self.camera_id, False, time.time() - started,
+                                llm_client.last_usage())
             self._scan_failed(e)
             return
         metrics.record_scan(self.camera_id, True, time.time() - started, result.usage)
 
         try:
-            hits = self._zone_filter(result.hits, rules, people, zones, frame.shape)
-            confirmed = self._confirmer.update(rules, [p.track_id for p in people], hits)
+            hits = self._zone_filter(result.hits, rules + list(sweep), people, zones,
+                                     frame.shape)
+            self._sweep_hits(hits, sweep, frame, people, frame_ts)
+            hits = [h for h in hits if h.rule_id not in {r.id for r in sweep}]
+            floor = lambda r: thresholds.threshold(self.camera_id, r, "model")
+            confirmed = self._confirmer.update(rules, [p.track_id for p in people], hits,
+                                               judged=result.targets, floor=floor)
             raised_rules = set()
             for c in confirmed:
                 if c.rule.id in raised_rules and c.target_id is not None:
@@ -257,7 +343,7 @@ class CameraWorker(threading.Thread):
                 others = [h for h in hits
                           if h.rule_id == c.rule.id and h.target_id is not None
                           and h.target_id != c.target_id
-                          and h.confidence >= config.MIN_CONFIDENCE]
+                          and h.confidence >= floor(c.rule)]
                 if verify.is_borderline(c.hit.confidence):
                     _verify_pool.submit(self._verify_then_raise, c, frame, people,
                                         frame_ts, others)
@@ -281,9 +367,25 @@ class CameraWorker(threading.Thread):
             if self._confirmer.pending():
                 with self._lock:
                     self._next_scan_at = min(self._next_scan_at, now + config.CONFIRM_RESCAN)
+        except Exception:
+            # the pool would otherwise swallow this without a word
+            logger.exception("[detector] cam%s: could not handle the scan's answer",
+                             self.camera_id)
         finally:
             with self._lock:
                 self._inflight = False
+
+    def _sweep_hits(self, hits, sweep, frame, people, frame_ts):
+        """The model saw a code rule being broken that code has not alerted on:
+        check it on the clip before raising it."""
+        by_id = {r.id: r for r in sweep}
+        for h in hits:
+            rule = by_id.get(h.rule_id)
+            if rule is None or h.confidence < thresholds.threshold(self.camera_id, rule, "model"):
+                continue
+            if self._code_confirmer.claim(rule.id, h.target_id):
+                _verify_pool.submit(self._verify_then_raise, Confirmed(rule, h, h.target_id),
+                                    frame, people, frame_ts, [])
 
     @staticmethod
     def _zone_filter(hits, rules, people, zones, shape):
@@ -320,7 +422,9 @@ class CameraWorker(threading.Thread):
     def _verify_then_raise(self, c, frame, people, frame_ts, others):
         """A borderline hit: look at the seconds around it first, then raise or drop it."""
         try:
+            llm_client.reset_usage()
             v = verify.verify(self.camera_id, c.rule, c.hit, frame_ts)
+            metrics.record_verify_usage(self.camera_id, llm_client.last_usage())
             if v.state == "rejected":
                 metrics.record_check(self.camera_id, True)
                 logger.info("[detector] cam%s: '%s' (%d%%) track=%s REJECTED on the clip - %s",
@@ -339,6 +443,7 @@ class CameraWorker(threading.Thread):
             logger.info("[detector] cam%s: '%s' confirmed on the clip (%d%%)",
                         self.camera_id, c.rule.title, v.confidence)
             hit = replace(c.hit, confidence=max(c.hit.confidence, v.confidence),
+                          score=c.hit.confidence,
                           explanation=(v.explanation or c.hit.explanation))
             self._raise_violation(replace(c, hit=hit), frame, people, frame_ts, others,
                                   verified="confirmed")
@@ -374,12 +479,19 @@ class CameraWorker(threading.Thread):
                     self.camera_id, c.rule.title, c.hit.confidence, c.target_id,
                     c.hit.explanation)
         self.status["violations_raised"] += 1
+        by_code = c.hit.by == "code"
+        sample = dataset.save(
+            frame, self.camera_id, c.rule.id, c.rule.objects,
+            [d for d in self._last_detections if d.name in c.rule.objects])
         record_violation_async(
             self.camera_id, c.rule.title,
             confidence=float(c.hit.confidence),
             description=c.hit.explanation,
             prompt_id=c.rule.id,
-            extra={"source": "meta_vlm", "model": config.META_MODEL,
+            extra={"source": "detector" if by_code else "claude_vlm",
+                   "model": None if by_code else config.SCAN_MODEL,
+                   "decided_by": c.hit.by, "sample_id": sample,
+                   "score": c.hit.score if c.hit.score is not None else c.hit.confidence,
                    "rule_scope": c.rule.scope, "rule_text": c.rule.text,
                    "track_id": c.target_id, "posture": posture, "box2d": c.hit.box,
                    "verified_on_clip": verified},

@@ -10,3 +10,10 @@ go2rtc-bin
 clipbuffer_tmp/
 clips_tmp/
 backend/tools/lab_output/
+
+# local Compose additions (test camera etc.)
+docker-compose.override.yml
+
+# frames kept for labelling, and model weights
+backend/data/
+backend/models/

@@ -13,7 +13,7 @@ from app.db import init_db, get_db, DVR, Camera, SessionLocal, CameraGroup, Came
 from app.crypto import encrypt_password, decrypt_password
 from app.rtsp import build_urls, validate_rtsp_stream
 from app.schemas import CameraGroupUpdate, DVRCreate,CameraUpdate, CameraManualCreate, CameraRTSPUpdate, SafetyPromptCreate, SafetyPromptEnabledUpdate, CameraGroupCreate, CameraGroupUpdate, SafetyPromptCreate, SafetyPromptUpdate, SafetyPromptEnabledUpdate
-from app.go2rtc import register_stream, delete_stream
+from app.go2rtc import register_stream, delete_stream, GO2RTC_API
 from app.frames import capture_threads, stop_events
 from app.recorder import start_recordings, stop_recording, stop_all_recordings, restart_recording
 from app.clips import start_clip_buffers, stop_clip_buffer, stop_all_clip_buffers
@@ -43,6 +43,8 @@ from app import retention, settings_store
 from app import notify
 from app.violations_api import router as violations_router
 from app.scene_api import router as scene_router
+from app.learning_api import router as learning_router
+from app.learning import dataset as learning_samples
 from app.detector.scene import close_stale_visits
 
 app = FastAPI(
@@ -61,6 +63,7 @@ app.include_router(rules_router)
 app.include_router(whatsapp_webhook_router)
 app.include_router(settings_router)
 app.include_router(recorders_router)
+app.include_router(learning_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=auth_config.ALLOWED_ORIGINS,
@@ -124,7 +127,7 @@ async def monitor_go2rtc():
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 response = await client.get(
-                    "http://127.0.0.1:1984/api/streams"
+                    f"{GO2RTC_API}/api/streams"
                 )
                 response.raise_for_status()
                 streams = response.json()
@@ -727,6 +730,7 @@ def remove_camera(camera: Camera, db: Session) -> dict:
     stop_frame_capture(camera_id)
     forget_camera(camera_id)        # replaces stop_recording(camera_id)
     clips.stop_clip_buffer(camera_id)  
+    learning_samples.delete_camera(camera_id)     # frames kept for labelling
 
 
     # 3. Delete the whole bucket folder, every version

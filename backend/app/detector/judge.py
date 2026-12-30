@@ -1,4 +1,4 @@
-"""Ask the Meta model whether any of THIS camera's rules is being broken.
+"""Ask Claude whether any of THIS camera's rules is being broken.
 
 One request per scan: the full frame, a crop (+ head close-up) per tracked
 person, and all of the camera's rules. The model answers per rule, per person.
@@ -10,15 +10,15 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from app.detector import config, crops, meta_client, segment
+from app import site
+from app.detector import config, crops, llm_client, segment
 from app.detector.scene import Observations
 from app.detector.rules import Rule
 from app.detector.tracking import Person
 
-SYSTEM = (
-    "You are a strict real-time safety-compliance auditor for factory CCTV. "
-    "Answer with a single JSON object only, no other text."
-)
+def system_prompt() -> str:
+    """For the scan and the clip check; follows the site type on the Settings page."""
+    return site.profile()["judge"] + "Answer with a single JSON object only, no other text."
 
 
 @dataclass
@@ -28,6 +28,8 @@ class Hit:
     confidence: int            # 0-100
     explanation: str
     box: dict | None           # 0-1000 normalised {ymin,xmin,ymax,xmax}
+    by: str = "model"          # "model" or "code" (app/detector/engine.py)
+    score: int | None = None   # its own score, when a later check changed `confidence`
 
 
 @dataclass
@@ -55,8 +57,7 @@ def _build(frame: np.ndarray, people: list[Person], rules: list[Rule],
     parts: list[dict] = []
 
     def image(b64: str):
-        parts.append({"type": "image_url",
-                      "image_url": {"url": f"data:image/jpeg;base64,{b64}"}})
+        parts.append(llm_client.image_block(b64))
 
     parts.append({"type": "text", "text": "FULL FRAME of the camera:"})
     image(crops.full_frame_b64(frame))
@@ -96,7 +97,8 @@ def _build(frame: np.ndarray, people: list[Person], rules: list[Rule],
                "anything the rules describe. Set targetId to null and give box2d.")
 
     gate_zones = [z for z in (zones or []) if z.kind in ("gate", "exit")]
-    observe = config.SCENE_LOG and (bool(targets) or bool(gate_zones))
+    items = site.ppe_items()
+    observe = config.SCENE_LOG and (bool(targets and items) or bool(gate_zones))
 
     if rules:
         rules_text = f"""Active rules for this camera:
@@ -121,9 +123,8 @@ CRITICAL:
     scene_text = ""
     extra_shape = ""
     if observe:
-        items = config.SCENE_PPE
         lines = ["", "SCENE LOG (separate from the rules; describe only what is clearly visible):"]
-        if targets:
+        if targets and items:
             lines.append("- \"people\": for every target above give \"ppe\": for each of "
                          f"[{', '.join(items)}] answer \"yes\" (worn), \"no\" (clearly not "
                          "worn) or \"unclear\" (cannot tell).")
@@ -184,7 +185,7 @@ def _observations(data: dict, track_ids: set[int], zone_ids: set[int]) -> Observ
                 continue
             raw = item.get("ppe") or {}
             answers = {}
-            for name in config.SCENE_PPE:
+            for name in site.ppe_items():
                 value = str(raw.get(name, "")).strip().lower()
                 if value in ("yes", "no"):
                     answers[name] = value
@@ -207,11 +208,11 @@ FILLED_CONFIDENCE = 70    # for people named in "checked" without a full entry
 
 
 def judge(frame: np.ndarray, people: list[Person], rules: list[Rule], zones=None) -> Scan:
-    """Raises meta_client.MetaError / ValueError when the answer cannot be used."""
+    """Raises llm_client.LLMError / ValueError when the answer cannot be used."""
     parts, sent = _build(frame, people, rules, zones)
-    meta_client.reset_usage()
-    text = meta_client.chat(SYSTEM, parts)
-    usage = meta_client.last_usage()
+    llm_client.reset_usage()
+    text = llm_client.chat(system_prompt(), parts)
+    usage = llm_client.last_usage()
     data = _parse_json(text)
 
     valid_ids = {r.id for r in rules}

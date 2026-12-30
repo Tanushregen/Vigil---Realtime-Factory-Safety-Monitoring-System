@@ -14,6 +14,7 @@ positive = boxes later) nudges them.
 import logging
 import os
 import subprocess
+import threading
 from bisect import bisect_left
 from pathlib import Path
 
@@ -26,6 +27,11 @@ FFMPEG_BIN = os.getenv("FFMPEG_BIN", "ffmpeg")
 
 ENABLED = os.getenv("CLIP_ANNOTATE", "1").strip().lower() not in ("0", "false", "no", "off")
 BOX_OFFSET = float(os.getenv("CLIP_BOX_OFFSET", "0") or 0)
+
+# Encoding takes a few hundred MB and every core. Alerts often arrive together,
+# so clips are annotated one at a time and the rest wait their turn.
+_encode_slot = threading.Lock()
+ENCODE_THREADS = "2"
 
 MAX_GAP = 1.5            # seconds: do not interpolate across a longer hole
 HOLD = 0.8               # seconds a box is kept after its last observation
@@ -169,6 +175,11 @@ def _draw(img, boxes, highlight, wall_time: float) -> None:
 
 
 def annotate_clip(src: Path, dst: Path, timeline, observations, highlight=None) -> dict:
+    with _encode_slot:
+        return _annotate(src, dst, timeline, observations, highlight)
+
+
+def _annotate(src: Path, dst: Path, timeline, observations, highlight) -> dict:
     """Write dst: src with boxes drawn. Raises on any failure (the caller keeps src)."""
     cap = cv2.VideoCapture(str(src))
     if not cap.isOpened():
@@ -192,7 +203,7 @@ def annotate_clip(src: Path, dst: Path, timeline, observations, highlight=None) 
         "-r", f"{fps:.3f}", "-i", "-",
         "-i", str(src),
         "-map", "0:v:0", "-map", "1:a:0?",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-threads", ENCODE_THREADS,
         "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest",
         "-movflags", "+faststart", str(dst),
     ]

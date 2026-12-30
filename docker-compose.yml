@@ -1,3 +1,5 @@
+# The whole app: docker compose up -d --build
+# Every port is published on this machine only.
 
 services:
   go2rtc:
@@ -5,9 +7,43 @@ services:
     container_name: vigil-go2rtc
     restart: unless-stopped
 
+    # go2rtc's API has no password
     ports:
-      - "1984:1984"
-      - "8554:8554"
+      - "127.0.0.1:1984:1984"
+      - "127.0.0.1:8554:8554"
+      - "127.0.0.1:8555:8555/tcp"
+      - "127.0.0.1:8555:8555/udp"
 
     volumes:
       - ./go2rtc/go2rtc.yaml:/config/go2rtc.yaml:ro
+
+  backend:
+    build: ./backend
+    container_name: vigil-backend
+    restart: unless-stopped
+    depends_on:
+      - go2rtc
+    env_file: .env
+    environment:
+      GO2RTC_HOST: go2rtc
+      # recorded times are local, so the container needs the factory's time zone
+      TZ: Asia/Kolkata
+      RECORDINGS_DIR: /data/recordings
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./backend:/app/backend
+      # RECORDINGS_DIR from .env is the folder on this machine
+      - ${RECORDINGS_DIR:-./recordings_tmp}:/data/recordings
+
+  frontend:
+    build: ./frontend
+    container_name: vigil-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      API_URL: http://backend:8000
+      GO2RTC_URL: http://go2rtc:1984
+    ports:
+      - "127.0.0.1:5173:5173"

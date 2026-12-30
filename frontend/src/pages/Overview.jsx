@@ -3,6 +3,7 @@ import {
   Cctv,
   CircleCheck,
   CircleHelp,
+  Building2,
   Factory,
   Server,
   TriangleAlert,
@@ -10,6 +11,7 @@ import {
   VideoOff,
 } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
+import { useSite } from '../site'
 import './Overview.css'
 
 const STATUS_COLORS = {
@@ -67,6 +69,7 @@ function StatusDonut({ segments, total }) {
 }
 
 function Overview({ onOpenAlerts }) {
+  const site = useSite()
   const [cameras, setCameras] = useState([])
   const [dvrs, setDvrs] = useState([])
   const [healthHistory, setHealthHistory] = useState([])
@@ -163,7 +166,7 @@ function Overview({ onOpenAlerts }) {
     return (
       <div className="ov-loading">
         <div className="ov-spinner" />
-        <p>Loading factory overview...</p>
+        <p>Loading {site.place} overview...</p>
       </div>
     )
   }
@@ -171,9 +174,9 @@ function Overview({ onOpenAlerts }) {
   return (
     <div className="ov-page">
       <PageHeader
-        icon={Factory}
-        title="Factory Overview"
-        subtitle="Monitor your factory surveillance and camera infrastructure."
+        icon={site.place === 'office' ? Building2 : Factory}
+        title={site.overviewTitle}
+        subtitle={`Monitor your ${site.place} surveillance and camera infrastructure.`}
         crumbs={['VIGIL', 'Dashboard']}
         onOpenAlerts={onOpenAlerts}
         onRefresh={() => fetchOverview(true)}

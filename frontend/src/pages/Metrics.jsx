@@ -127,7 +127,7 @@ function Metrics({ onOpenAlerts }) {
             note={
               data.cost_prices_set
                 ? `${(totals.prompt_tokens + totals.completion_tokens).toLocaleString()} tokens`
-                : 'set META_PRICE_IN_PER_M / META_PRICE_OUT_PER_M'
+                : 'set LLM_PRICE_IN_PER_M / LLM_PRICE_OUT_PER_M'
             }
           />
         </section>

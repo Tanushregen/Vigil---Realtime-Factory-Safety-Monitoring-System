@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import PageHeader from "../components/PageHeader";
+import { useSite } from "../site";
 import DeleteGroupDialog from "../components/DeleteGroupDialog";
 import "./SafetyRules.css";
 
@@ -17,6 +18,7 @@ const steps = [
 ];
 
 export default function SafetyRules({ onOpenAlerts }) {
+  const site = useSite()
   const [currentStep, setCurrentStep] = useState(0);
 
   const [cameras, setCameras] = useState([]);
@@ -476,6 +478,11 @@ export default function SafetyRules({ onOpenAlerts }) {
 
         <p className="sr-compiled-chips">
           <span>
+            {compiled.decided_by === "code"
+              ? `Checked on this server${compiled.objects?.length ? `: ${compiled.objects.join(", ").replace(/_/g, " ")}` : ""}`
+              : "Judged by Claude"}
+          </span>
+          <span>
             {compiled.schedule
               ? `Only ${compiled.schedule.start} to ${compiled.schedule.end}`
               : "At any time"}
@@ -560,7 +567,7 @@ export default function SafetyRules({ onOpenAlerts }) {
                   onChange={(e) =>
                     updatePrompt(type, prompt.localId, "title", e.target.value)
                   }
-                  placeholder="e.g. Helmet required in work zone"
+                  placeholder={site.ruleExample}
                 />
               </div>
 

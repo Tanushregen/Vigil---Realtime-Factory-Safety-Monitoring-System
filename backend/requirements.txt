@@ -1,3 +1,4 @@
+anthropic
 argon2-cffi
 cryptography
 email-validator
@@ -12,3 +13,7 @@ boto3
 ultralytics
 
 tzdata
+onnx
+onnxruntime
+# YOLOE text prompts (tokenizer), pinned to one commit
+clip @ https://github.com/ultralytics/CLIP/archive/f9e0179f6b99fc3e7fa4914e008b5ddb62c8c5f9.zip

@@ -3,7 +3,7 @@
 No Docker, no go2rtc, no WebRTC, no database, no Backblaze. A video file is
 decoded and fed (at 5 fps, like production frames.py) into app.frames.latest_raw,
 and a genuine app.detector.worker.CameraWorker thread runs on it: YOLO pose +
-ByteTrack, the scan gate, the Meta model call, K-of-N confirmation. Only the
+ByteTrack, the scan gate, the Claude model call, K-of-N confirmation. Only the
 edges are replaced:
 
     * app.violations is faked, so a confirmed violation is just recorded
@@ -16,9 +16,9 @@ Usage (from any cwd):
     python tools/test_detection.py VIDEO --rule "Alert if any person is not wearing a hardhat"
     python tools/test_detection.py VIDEO --rule "..." --rule "..." --max-seconds 30 --mock
 
-What the Meta model part does depends on the environment, and is always stated:
-    REAL Meta model <name>   a META_API_KEY is configured: the real API is called
-    SKIPPED - no META_API_KEY  only pose + tracking are exercised, no rule is judged
+What the Claude model part does depends on the environment, and is always stated:
+    REAL Claude model <name>   a ANTHROPIC_API_KEY is configured: the real API is called
+    SKIPPED - no ANTHROPIC_API_KEY  only pose + tracking are exercised, no rule is judged
     MOCK - NOT A REAL DETECTION  --mock: a fake "violation" just to prove the wiring
 
 Output goes to backend/tools/lab_output/<run-id>/ (report.html, events.json,
@@ -64,7 +64,7 @@ DEFAULT_RULES = [
     "Alert if any person is not wearing a high-visibility vest",
 ]
 
-MODE_SKIPPED = "SKIPPED - no META_API_KEY: only pose + tracking are being tested"
+MODE_SKIPPED = "SKIPPED - no ANTHROPIC_API_KEY: only pose + tracking are being tested"
 MODE_MOCK = "MOCK - NOT A REAL DETECTION"
 
 # COCO-17 skeleton edges
@@ -115,10 +115,10 @@ def _load_app():
     sys.modules["app.violations"] = fake          # keeps boto3 / B2 out entirely
 
     from app import frames
-    from app.detector import config, crops, judge, meta_client, tracking, worker
+    from app.detector import config, crops, judge, llm_client, tracking, worker
     from app.detector.rules import Rule
     _APP = types.SimpleNamespace(frames=frames, config=config, crops=crops, judge=judge,
-                                 meta_client=meta_client, tracking=tracking,
+                                 llm_client=llm_client, tracking=tracking,
                                  worker=worker, Rule=Rule)
     return _APP
 
@@ -128,8 +128,8 @@ def vlm_mode(mock: bool) -> tuple[str, str]:
     app = _load_app()
     if mock:
         return "mock", MODE_MOCK
-    if app.meta_client.is_configured():
-        return "real", f"REAL Meta model {app.config.META_MODEL}"
+    if app.llm_client.is_configured():
+        return "real", f"REAL Claude model {app.config.SCAN_MODEL}"
     return "skipped", MODE_SKIPPED
 
 
@@ -347,7 +347,7 @@ class Run:
                 if run.mock:
                     scan = run._mock_scan(app, frame, people, rules)
                 elif run.mode_kind == "skipped":
-                    scan = app.judge.Scan([], "SKIPPED (no META_API_KEY): rules were not evaluated")
+                    scan = app.judge.Scan([], "SKIPPED (no ANTHROPIC_API_KEY): rules were not evaluated")
                 else:
                     scan = orig(frame, people, rules)
             except Exception as e:           # record, then let the worker handle it as usual
@@ -537,7 +537,7 @@ class Run:
             self.config_used = {k: getattr(cfg, k) for k in (
                 "SCAN_INTERVAL", "IDLE_INTERVAL", "EVENT_MIN_GAP", "CONFIRM_RESCAN",
                 "CONFIRM_HITS", "CONFIRM_WINDOW", "MIN_CONFIDENCE", "COOLDOWN_SECONDS",
-                "DETECT_FPS", "MAX_TARGETS", "POSE_CONF", "POSE_IMGSZ", "META_MODEL")}
+                "DETECT_FPS", "MAX_TARGETS", "POSE_CONF", "POSE_IMGSZ", "SCAN_MODEL")}
             self.config_used.update(speed=self.speed, mock=self.mock,
                                     max_seconds=self.max_seconds, feed_fps=FEED_FPS)
 
@@ -668,7 +668,7 @@ class Run:
                      f"(max {s['max_people_in_frame']} people in one frame). Many more tracks "
                      f"than real people means ID switching - check the track table.")
         if self.mode_kind == "real":
-            v.append(f"Exercised: the REAL Meta model ({self.config_used.get('META_MODEL')}) "
+            v.append(f"Exercised: the REAL Claude model ({self.config_used.get('SCAN_MODEL')}) "
                      f"was called for {s['scans_ok'] + s['scans_failed']} scan(s): "
                      f"{s['scans_ok']} succeeded, {s['scans_failed']} failed.")
             if s["scans_failed"]:
@@ -688,7 +688,7 @@ class Run:
                          "in the video complies - look at the scan images to verify. To prove "
                          "detection works, use a video that contains a real violation.")
         elif self.mode_kind == "skipped":
-            v.append("NOT exercised: the Meta model. No META_API_KEY is configured, so no rule "
+            v.append("NOT exercised: the Claude model. No ANTHROPIC_API_KEY is configured, so no rule "
                      "was ever judged. This run says nothing about whether violations are "
                      "detected; it only tests pose + tracking.")
         else:
@@ -866,7 +866,7 @@ table{border-collapse:collapse;width:100%} td,th{border-bottom:1px solid #2a323c
 a{color:#5aa9ff} .badtxt{color:#ff7b7b}
 </style></head><body><main>
 <h1>VIGIL detection lab</h1>
-<p class="muted">Runs the real detector (pose + tracking + Meta model + confirmation) on a video file. No Docker, no WebRTC.</p>
+<p class="muted">Runs the real detector (pose + tracking + Claude model + confirmation) on a video file. No Docker, no WebRTC.</p>
 <div id="banner" class="banner warn">loading...</div>
 <div id="drop">Drop a video here or click to choose<br><span id="fname" class="muted">no file selected</span></div>
 <input type="file" id="file" accept="video/*,.mp4,.avi,.mov,.mkv,.webm" hidden>

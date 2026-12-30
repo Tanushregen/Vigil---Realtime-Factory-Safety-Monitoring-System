@@ -3,6 +3,11 @@ import './SettingsPanels.css'
 
 const GROUPS = [
   {
+    id: 'site',
+    title: 'Your site',
+    note: 'Applies from the next scan, and to rules you write from now on.',
+  },
+  {
     id: 'detection',
     title: 'How sure before an alert',
     note: 'These decide how many alerts you get. Lower numbers mean more alerts, and more false ones.',
@@ -95,6 +100,21 @@ function DetectionSettings({ isAdmin }) {
           />
           <span>{value ? 'On' : 'Off'}</span>
         </label>
+      )
+    }
+
+    if (item.kind === 'choice') {
+      return (
+        <select
+          className="sp-input wide"
+          value={value}
+          disabled={disabled}
+          onChange={event => edit(item, event.target.value)}
+        >
+          {item.options.map(option => (
+            <option key={option.value} value={option.value}>{option.label}</option>
+          ))}
+        </select>
       )
     }
 

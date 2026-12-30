@@ -1,15 +1,19 @@
 # VIGIL
 
-**A virtual safety and security officer for factories, built on Meta's models and running on the CCTV cameras they already have.**
+**A virtual safety and security officer for factories, running on the CCTV cameras they already have, with local detectors and Claude.**
 
 ![VIGIL architecture](docs/architecture.png)
+
+## Industrial sites and offices
+
+Set **Settings → Detection → Site type** to Industrial or Office (or `SITE_TYPE` in `.env`). It sets what the models are told about the cameras and the wording on screen. Office turns the PPE checks off.
 
 ## Project details
 
 | | |
 | --- | --- |
 | **What it does** | Turns existing CCTV into a structured scene log (who is in each zone, for how long, in what PPE, and whether gates and exits are open, closed or blocked), enforces safety rules written in plain English, and sends alerts with a video clip to WhatsApp. |
-| **Meta models used** | **Muse Spark** (Meta Model API) for judging, the scene log, rule compiling and clip verification. **WhatsApp Cloud API** for alerts, receipts and the daily report. **SAM 2.1** as an optional person cut-out stage. |
+| **Models used** | **Claude** (Anthropic API) for judging, the scene log, rule compiling and clip checks. **YOLO11-pose**, **YOLO26** and **YOLOE** on this server for people and objects. |
 | **Runs on** | FastAPI, React, go2rtc, YOLO11-pose + ByteTrack, Backblaze B2, deployed on a Vultr GPU server. |
 | **No new hardware** | Connects to the existing DVR/NVR over RTSP. |
 | **Privacy** | No face recognition. Alert clips and their details are what VIGIL needs to keep; full-footage recording is optional and can be switched off. |
@@ -30,7 +34,7 @@ This is a shared demo server running on recorded test footage, not a live factor
 What to try:
 
 1. **Alerts**: open an alert and play its clip (the person is boxed, the zone is shaded). Scene alerts are violet; rule alerts are white with a confidence badge.
-2. **Safety Rules**: write a rule in plain English and press **Compile rule** to see how Muse Spark understood it (schedule, zone, minimum duration), then **Confirm and use**.
+2. **Safety Rules**: write a rule in plain English and press **Compile rule** to see how Claude understood it (schedule, zone, minimum duration, and whether code or Claude decides it), then **Confirm and use**.
 3. **Scene Log**: see who is in each zone and for how long, and press **Play** on a visit to see its clip.
 4. **Metrics**: precision, recall, false alerts, alert latency and model cost per camera. Mark alerts real or false on the Alerts page to move these numbers.
 5. **Settings**: the **System** tab shows the health of every dependency, and **Detection** changes thresholds with no restart.
@@ -41,7 +45,7 @@ Vigil: a virtual safety and security officer for factories, running on the CCTV 
 
 We have access to a manufacturing factory and our office, where CCTV covers the shop floor, gates and storage, but nobody actually watches it. Safety violations, like workers without helmets near machinery, blocked fire exits, or a gate left open overnight, are only found after an incident or during a manual footage review.
 
-Vigil connects to the existing DVR/NVR over RTSP and turns video into a structured scene log: who is in each zone, for how long, whether they are wearing PPE, and whether gates and exits are open, closed or blocked. The safety officer writes rules in plain English ("alert if anyone is in the press area without a helmet"). Muse Spark compiles each rule into a temporal rule over the log, and checks borderline events on a short clip before alerting, to keep false alarms low.
+Vigil connects to the existing DVR/NVR over RTSP and turns video into a structured scene log: who is in each zone, for how long, whether they are wearing PPE, and whether gates and exits are open, closed or blocked. The safety officer writes rules in plain English ("alert if anyone is in the press area without a helmet"). Claude compiles each rule into a structured rule, and checks borderline events on a short clip before alerting, to keep false alarms low.
 
 Alerts go to WhatsApp with a video clip, plus a daily safety report. We report precision, recall, false alerts per camera per day, latency and cost per camera. Motion gating keeps the cost down. There is no face recognition.
 
@@ -50,35 +54,37 @@ Alerts go to WhatsApp with a video clip, plus a daily safety report. We report p
 1. **Connect.** go2rtc registers every camera and restreams it. Nothing is installed on the cameras.
 2. **Find and track people (local).** About 4 times a second per camera, YOLO11-pose finds every person and ByteTrack gives each a persistent ID. If nobody is in view and the picture is still, motion gating skips the model call.
 3. **Scene log (local).** Zones are drawn on each camera's picture (work areas, gates, fire exits). The scene tracker records a visit when a person's feet enter a zone, and closes it when they leave.
-4. **Judge (Muse Spark).** Every few seconds, Muse Spark gets the full frame, a body crop and a head close-up of each tracked person, and all the rules for that camera. It answers one verdict per person per rule with a confidence and a reason. In the same answer it reports each person's PPE (worn, not worn, unclear) and each gate's state.
+4. **Decide.** Rules that geometry can answer (a person in a zone, lying down, a count, a distance, an object being there) are decided in code from the local detectors. For the rest, every few seconds Claude gets the full frame, a body crop and a head close-up of each tracked person, and all the rules for that camera. It answers one verdict per person per rule with a confidence and a reason. In the same answer it reports each person's PPE (worn, not worn, unclear) and each gate's state.
 5. **Confirm.** A violation must show in K of the last N scans (default 2 of 3) with enough confidence (default 60), then stays quiet for a cooldown (default 60 s).
-6. **Borderline check (Muse Spark).** If the confidence is under 85, VIGIL cuts the seconds around the event from a rolling camera buffer, takes six frames with only the suspect boxed in red, and asks Muse Spark again. A rejected alert is dropped and counted.
+6. **Borderline check (Claude).** If the confidence is under 85, VIGIL cuts the seconds around the event from a rolling camera buffer, takes six frames with only the suspect boxed in red, and asks Claude again. A rejected alert is dropped and counted.
 7. **Alert.** The clip is cut, the people are boxed and the zone is shaded, then it is stored in Backblaze B2, saved in the database, shown in the web app, and sent to WhatsApp.
 
 ### Architecture
 
 ```mermaid
 flowchart LR
-    CAM["Existing CCTV<br/>DVR / NVR over RTSP"] --> G2["go2rtc<br/>restream and frames"]
-    G2 --> FAST["Fast loop, about 4 fps<br/>YOLO11-pose + ByteTrack<br/>motion gating"]
-    FAST --> SCENE["Scene tracker<br/>zones, visits, gate states"]
-    FAST --> JUDGE["Muse Spark: judge<br/>frame + per-person crops<br/>every rule, every person"]
-    RULES["Plain-English rules"] --> COMP["Muse Spark: rule compiler<br/>schedule, zone, duration"]
-    COMP --> JUDGE
-    JUDGE --> CONF["Confirmer<br/>K of N scans, cooldown"]
-    CONF -- "confident" --> ALERT
-    CONF -- "borderline" --> VERIFY["Muse Spark: clip check<br/>6 frames, suspect boxed"]
-    VERIFY --> ALERT["Alert pipeline<br/>clip, boxes, zone mask"]
-    SCENE --> ALERT
-    ALERT --> B2["Backblaze B2<br/>clips and details"]
-    ALERT --> WA["WhatsApp Cloud API<br/>video and daily report"]
-    ALERT --> UI["Web app<br/>Alerts, Scene Log, Metrics"]
+    CAM["CCTV / DVR / NVR over RTSP"] --> G["go2rtc"]
+    G --> D["Local detectors<br/>pose, YOLO26, YOLOE"]
+    D --> T["ByteTrack"]
+    R["Plain-English rule"] --> C["Claude: rule compiler"] --> H["Person confirms"]
+    T --> E{"Code rule engine"}
+    H --> E
+    E -- "clear" --> K["Confirmer: K of N, cooldown"]
+    E -- "needs judgement" --> J["Claude: judge"] --> K
+    K -- "borderline" --> V["Claude: clip check"] --> A["Alert: clip, boxes, zone"]
+    K -- "confident" --> A
+    A --> F["Review: real, false, missed"]
+    F --> B["Threshold tuning"] --> K
+    F --> L["Labelling, training, model gate"] --> D
 ```
 
 | Part | Where it lives | Job |
 | --- | --- | --- |
 | Local tracker | `backend/app/detector/tracking.py` | YOLO11-pose + ByteTrack, posture, persistent IDs |
-| Judge | `detector/judge.py`, `detector/meta_client.py` | Builds the Muse Spark request, parses one verdict per person per rule |
+| Judge | `detector/judge.py`, `detector/llm_client.py` | Builds the Claude request, parses one verdict per person per rule |
+| Object detectors | `detector/objects.py` | YOLO26 and YOLOE on ONNX Runtime, or a model trained on site |
+| Code rule engine | `detector/engine.py` | Decides the rules geometry can answer |
+| Learning loop | `learning/`, `learning_api.py` | Threshold tuning, labelled frames, training and the model gate |
 | Confirmer | `detector/confirm.py` | K-of-N confirmation, cooldown, duplicate suppression |
 | Clip check | `detector/verify.py` | Re-judges a borderline alert on six frames of a clip |
 | Scene log | `detector/scene.py`, `zones.py`, `scene_api.py` | Zone visits, PPE, gate states, scene alerts |
@@ -90,16 +96,37 @@ flowchart LR
 | Settings | `settings_store.py`, `settings_api.py`, `system_status.py`, `recorders_api.py` | Live-editable detection values, storage, system health, recorders |
 | Web app | `frontend/src/` | React: Overview, Cameras, Alerts, Scene Log, Safety Rules, Metrics, Settings |
 
-## How Meta's models are used
+## Who decides a rule
 
-| Meta model | Where | What it does |
-| --- | --- | --- |
-| **Muse Spark** (`muse-spark-1.3`, Meta Model API) | Judging | Reads the frame plus each person's crops and judges every rule for every person, with a confidence and an explanation. A `checked` list makes it account for everyone. |
-| | Scene log | Reports PPE per person and open / closed / blocked per gate, in the same call. |
-| | Rule compiler | Turns a plain-English rule (sent as data, never as instructions) into a strictly validated structure: time window, zone, duration. A person confirms it before it is used. |
-| | Clip verification | Re-judges borderline events across six frames, where occlusion or a turned head is not a violation. |
-| **WhatsApp Cloud API** | Alerts | Video alerts, approved-template fallback outside the 24-hour window, daily report, and delivered / read / failed receipts on each alert. |
-| **SAM 2.1** | Optional | Cuts each person out of the frame before judging (`DETECTOR_SEGMENT=1`, off by default). |
+The compiler proposes it and a person confirms it. The Safety Rules page shows which applies.
+
+| Rule | Decided by |
+| --- | --- |
+| Person in a restricted area, lying down, too many people | Code, no API call |
+| Person near a forklift | Code; the distance is judged from the picture, without camera calibration |
+| Fire, an object on the floor, a phone in hand | A local detector proposes, Claude checks the clip until a model trained on site has passed the gate |
+| Missing helmet or vest, smoking, a blocked exit, "has it changed" | Claude |
+
+A rule that names a zone not drawn on the camera, or whose detector is still loading, goes to Claude. Rules confirmed before this version stay with Claude: compile and confirm them again to move them. Code rules are also shown to Claude every 120 seconds (`DETECTOR_SWEEP_SECONDS`) to catch what the detectors cannot see.
+
+WhatsApp alerts use the WhatsApp Cloud API, a Meta service but not an AI model.
+
+## Learning from reviews
+
+1. **Reviews.** Mark alerts real or false, and report missed events.
+2. **Thresholds.** After 10 verdicts on a rule, the score an alert needs is chosen for that camera and rule by Thompson sampling. A verdict you change or clear is taken into account.
+3. **Labelling.** Frames behind alerts, and one an hour without, are kept in `backend/data/`. Correct the boxes on the **Training** page.
+4. **Training and gate.** With 30 frames to train on and 8 to test on:
+
+   ```bash
+   cd backend
+   python -m app.learning.train --object safety_helmet             # in Docker: docker compose exec -w /app/backend backend python -m app.learning.train --object safety_helmet
+   python -m app.learning.train --object safety_helmet --rollback
+   ```
+
+   The new model replaces the one in use only if it scores higher on the test frames. Restart the backend afterwards. Training on a CPU is slow.
+
+This does not retrain Claude. A trained model helps rules that code decides; absence rules such as a missing helmet are still judged by Claude.
 
 ## Features
 
@@ -127,8 +154,9 @@ flowchart LR
 
 - **No face recognition.** Nothing in VIGIL identifies anyone.
 - **Only what is needed is kept.** Alert clips and their details are stored. Continuous recording of full footage is optional: switch it off under Settings, Storage, and only alert clips and their details are stored.
+- **Training frames.** Pictures kept for labelling contain people. They stay on this server; turn them off with `LEARNING_SAMPLES=0`. Deleting a camera deletes its frames.
 - **Retention.** Set how many days alert clips and recordings are kept; older ones are deleted for good.
-- **Frames leave the server for the model.** VIGIL sends frames and crops of people to Meta's API to judge them. Factories that need this on-premises should plan for that.
+- **Frames leave the server for the model.** VIGIL sends frames and crops of people to Anthropic's API when a rule needs judgement. Factories that need this on-premises should plan for that.
 - **Secrets stay out of the app.** Keys are only reported as set or not set, WhatsApp numbers are masked, and no password is ever returned by the API.
 
 ## Requirements
@@ -137,7 +165,7 @@ flowchart LR
 - Node.js `^20.19.0` or `>=22.12.0` and npm (required by Vite 8)
 - Docker Desktop with Docker Compose (or a Linux host, see below)
 - FFmpeg tools, including `ffprobe`, on your PATH
-- A Meta Model API key (Muse Spark) for violation detection
+- An Anthropic API key for violation detection
 - Network access from the machine running VIGIL to the cameras/DVRs
 - Optional: an NVIDIA GPU (the person detector runs much faster on one), a Backblaze B2 bucket for clips, a WhatsApp Business number for alerts
 
@@ -174,9 +202,7 @@ Required:
 ```text
 FERNET_KEY=            # encrypts recorder and camera passwords
 JWT_SECRET_KEY=        # signs logins, at least 32 characters
-META_API_KEY=          # your Meta Model API key
-META_API_URL=https://api.meta.ai/v1
-META_MODEL=muse-spark-1.3
+ANTHROPIC_API_KEY=     # your Anthropic API key
 ```
 
 Generate the two secrets:
@@ -188,9 +214,17 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 Keep `FERNET_KEY` private and backed up: saved credentials cannot be decrypted if it is lost or changed.
 
-Optional groups, all documented in `.env.example`: Backblaze B2 (`B2_*`) for clips, WhatsApp (`WHATSAPP_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID`; the people who receive messages are added on Settings, Notifications, so `VIGIL_WA_RECIPIENTS` is optional), detection tuning (`DETECTOR_*`), scene alerts (`SCENE_*`), the clip check (`DETECTOR_VERIFY*`), a separate rule-compiler key (`COMPILER_API_KEY`), storage retention, and email password recovery (`SMTP_*`).
+Optional groups, all documented in `.env.example`: Backblaze B2 (`B2_*`) for clips, WhatsApp (`WHATSAPP_TOKEN` and `WHATSAPP_PHONE_NUMBER_ID`; the people who receive messages are added on Settings, Notifications, so `VIGIL_WA_RECIPIENTS` is optional), detection tuning (`DETECTOR_*`), scene alerts (`SCENE_*`), the clip check (`DETECTOR_VERIFY*`), local detectors and learning (`DETECTOR_*`, `LEARNING_*`), storage retention, and email password recovery (`SMTP_*`).
 
 Many detection and storage values can also be changed on the Settings page without restarting; values changed there win over `.env`.
+
+### Run everything in Docker
+
+```powershell
+docker compose up -d --build
+```
+
+This starts go2rtc, the backend and the frontend, and replaces steps 2 to 5. The first object rule downloads its detector (about 300 MB for open-vocabulary objects).
 
 ### 2. Install backend dependencies
 
@@ -286,12 +320,14 @@ frontend/src/
   pages/               Overview, Cameras, Alerts, Scene Log, Safety Rules, Metrics, Settings, Users
   components/          page header, zone editor, settings panels
 go2rtc/go2rtc.yaml     go2rtc configuration
-docker-compose.yml     go2rtc service
+docker-compose.yml     go2rtc, backend and frontend
 start.sh               start / stop / status on a Linux host
 docs/architecture.png  architecture diagram
 ```
 
 ## Development checks
+
+From the `backend` directory: `python -m unittest discover -s tests`
 
 From the `frontend` directory:
 
@@ -305,15 +341,17 @@ npm run lint
 We would rather say plainly what is not done:
 
 - **Accuracy is not yet measured at scale.** The Metrics page collects precision and recall from real reviews, and we have not yet collected enough to publish figures.
-- **Model latency.** A Muse Spark call with a frame and several crops takes roughly 8 to 20 seconds, so alerts are not instant. VIGIL scans asynchronously and only calls the model when people are in view or the picture changes.
+- **Model latency.** Rules Claude judges wait for an API call, so alerts are not instant. VIGIL scans asynchronously and only calls the model when people are in view or the picture changes.
 - **The person detector can miss small, distant or partly hidden people.** The larger `yolo11m-pose` model helps a lot; a person it never finds cannot be judged.
-- **SAM 3.1 and DINOv2** are not used. SAM 2.1 is available as an optional stage and is off by default.
+- **Open-vocabulary detectors miss small, distant or hidden objects.** Test each code rule on your own footage.
+- **Licences.** Ultralytics (YOLO11, YOLO26, YOLOE) is AGPL-3.0. Check it, and the model weights' terms, before shipping.
+- **SAM 2.1**, a Meta model, is an optional stage that is off by default.
 - **WhatsApp** messages reach people outside the 24-hour window only through templates that Meta has approved.
-- **Zones are drawn by hand** on each camera, and rules about objects or states (a missing helmet, a closed door) are judged by the model from the rule's wording; only the schedule, zone and duration are enforced exactly by code.
+- **Zones are drawn by hand** on each camera, and rules about absence or state (a missing helmet, a closed door) are judged by Claude from the rule's wording.
 
 ## Conclusion
 
-Factories already own the cameras; what they lack is someone watching. VIGIL turns that unwatched video into a scene log, enforces safety rules a person can write in a sentence, and sends the supervisor a clip on WhatsApp, with Meta's Muse Spark doing the judging, understanding and double-checking, and a cheap local tracker deciding when and where to look. It adds no hardware, recognises no faces, keeps only the clips that matter, and measures its own precision, recall, false alerts and cost per camera, so a safety team can trust it, tune it, and see what it costs.
+Factories already own the cameras; what they lack is someone watching. VIGIL turns that unwatched video into a scene log, enforces safety rules a person can write in a sentence, and sends the supervisor a clip on WhatsApp, with local detectors and code handling what they can, and Claude doing the understanding, judging and double-checking. It adds no hardware, recognises no faces, keeps only the clips that matter, and measures its own precision, recall, false alerts and cost per camera, so a safety team can trust it, tune it, and see what it costs.
 
 ## Notes
 

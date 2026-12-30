@@ -3,20 +3,14 @@ import { useState } from 'react'
 import { ArrowLeft, Video } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import ZoneEditor from '../components/ZoneEditor'
-
-const zones = [
-  'Shop floor',
-  'Press area',
-  'Gate',
-  'Storage',
-  'Fire exit',
-  'Office',
-  'Other',
-]
+import { useSite } from '../site'
 
 function CameraDetail({ camera, onBack, onDeleted, onUpdated, onOpenAlerts }) {
   const [name, setName] = useState(camera.name || '')
   const [zone, setZone] = useState(camera.zone || 'Other')
+  const site = useSite()
+  // keep the camera's current location selectable after a change of site type
+  const zones = [...new Set([...site.locations, camera.zone || 'Other'])]
   const [analysisEnabled, setAnalysisEnabled] = useState(
     camera.analysis_enabled ?? false
   )

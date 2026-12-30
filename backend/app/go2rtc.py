@@ -1,7 +1,12 @@
 
+import os
+
 import httpx
 
-GO2RTC_API = "http://127.0.0.1:1984"
+# Where go2rtc runs: this machine by default, the service name under Docker Compose
+GO2RTC_HOST = os.getenv("GO2RTC_HOST", "127.0.0.1")
+GO2RTC_API = f"http://{GO2RTC_HOST}:1984"
+GO2RTC_RTSP = f"rtsp://{GO2RTC_HOST}:8554"
 
 
 def register_stream(stream_name: str, rtsp_url: str):

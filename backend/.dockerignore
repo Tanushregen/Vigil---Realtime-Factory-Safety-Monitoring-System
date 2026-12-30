@@ -1,0 +1,3 @@
+# only requirements.txt is copied into the image; the rest is mounted at run time
+*
+!requirements.txt

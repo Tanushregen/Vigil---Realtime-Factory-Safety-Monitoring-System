@@ -1,0 +1,60 @@
+.tr-page > .ov-card,
+.tr-page > .tr-tools { margin-bottom: 16px; }
+
+.tr-sample { max-width: 960px; }
+
+.tr-stage {
+  position: relative;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.tr-stage img { display: block; width: 100%; pointer-events: none; }
+
+.tr-box {
+  position: absolute;
+  border: 2px solid #e5484d;
+  pointer-events: none;
+}
+
+.tr-box b {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0 4px;
+  background: #e5484d;
+  color: #fff;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.tr-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.tr-chip,
+.tr-save {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 12px;
+  border: 1px solid #c9ced8;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.tr-chip.on,
+.tr-save { background: #1f5eff; border-color: #1f5eff; color: #fff; }
+
+.tr-table { width: 100%; border-collapse: collapse; text-align: left; }
+.tr-table th,
+.tr-table td { padding: 8px 6px; border-bottom: 1px solid rgba(128, 128, 128, 0.25); }
+
+.tr-error { color: #e5484d; }

@@ -213,9 +213,13 @@ def _add_violation_columns():
     _add_columns("safety_prompts", {"compiled": "TEXT"})
     _add_columns("camera_zones", {"alert_on_entry": "BOOLEAN NOT NULL DEFAULT 1"})
     _add_columns("violations", {"zone_id": "INTEGER", "visit_id": "INTEGER"})
+    _add_columns("violations", {"score": "FLOAT", "decided_by": "VARCHAR",
+                                "sample_id": "VARCHAR"})
     _add_columns("alert_deliveries", {"message_ids": "TEXT", "receipts": "TEXT"})
     _add_columns("scan_stats", {"checked": "INTEGER NOT NULL DEFAULT 0",
-                                "rejected": "INTEGER NOT NULL DEFAULT 0"})
+                                "rejected": "INTEGER NOT NULL DEFAULT 0",
+                                "verify_prompt_tokens": "INTEGER NOT NULL DEFAULT 0",
+                                "verify_completion_tokens": "INTEGER NOT NULL DEFAULT 0"})
 
 
 def init_db():
@@ -254,6 +258,10 @@ class Violation(Base):
     # Scene alerts: the zone and the zone visit the clip belongs to
     zone_id = Column(Integer, nullable=True, index=True)
     visit_id = Column(Integer, nullable=True, index=True)
+    # Learning: the alert's own score, who decided it ("code" | "model") and its sample frame
+    score = Column(Float, nullable=True)
+    decided_by = Column(String, nullable=True)
+    sample_id = Column(String, nullable=True)
 
 
 # Metrics: hourly counters of the model scans of one camera (UTC hour start)
@@ -272,6 +280,9 @@ class ScanStat(Base):
     completion_tokens = Column(Integer, nullable=False, default=0)
     checked = Column(Integer, nullable=False, default=0)       # borderline alerts re-judged on a clip
     rejected = Column(Integer, nullable=False, default=0)      # ... that the clip check threw out
+    # tokens of the clip checks, kept apart because that model has its own price
+    verify_prompt_tokens = Column(Integer, nullable=False, default=0)
+    verify_completion_tokens = Column(Integer, nullable=False, default=0)
 
 
 # Settings changed on the Settings page (only values that differ from the default)

@@ -5,11 +5,15 @@ import time
 import logging
 
 from app.db import SessionLocal, Camera
+from app.go2rtc import GO2RTC_RTSP
 
 logger = logging.getLogger(__name__)
 
 # Frame sampling rate: configurable between 1 and 5 FPS
 FRAME_FPS = 5
+
+# Failed reads in a row (about one a second) before the stream is reopened
+REOPEN_AFTER = 5
 
 frame_lock = threading.Lock()
 
@@ -39,7 +43,7 @@ def capture_camera_frames(camera_id: int, stop_event: threading.Event):
     cap = None
 
     try:
-        rtsp_url = f"rtsp://127.0.0.1:8554/cam{camera_id}"
+        rtsp_url = f"{GO2RTC_RTSP}/cam{camera_id}"
 
         cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
 
@@ -52,17 +56,32 @@ def capture_camera_frames(camera_id: int, stop_event: threading.Event):
 
         frame_interval = 1 / max(1, min(FRAME_FPS, 5))
         next_sample = 0.0
+        failures = 0
 
         while not stop_event.is_set():
             # Always pull frames off the stream so its buffer never fills up
             # with old footage (sleeping between reads made frames stale).
             if not cap.grab():
-                logger.warning(
-                    "Frame capture failed for camera %s",
-                    camera_id
-                )
-                time.sleep(1)
+                failures += 1
+                if failures == 1:
+                    logger.warning(
+                        "Frame capture failed for camera %s",
+                        camera_id
+                    )
+                stop_event.wait(1)
+                # A dropped RTSP connection never comes back by itself: open a new one
+                if failures >= REOPEN_AFTER and not stop_event.is_set():
+                    with frame_lock:                # these frames are old now
+                        latest_frames.pop(camera_id, None)
+                        latest_raw.pop(camera_id, None)
+                    cap.release()
+                    cap = cv2.VideoCapture(rtsp_url, cv2.CAP_FFMPEG)
+                    failures = 1                    # already reported above
                 continue
+
+            if failures:
+                logger.info("Frame capture recovered for camera %s", camera_id)
+                failures = 0
 
             now = time.monotonic()
             if now < next_sample:

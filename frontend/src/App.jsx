@@ -18,6 +18,7 @@ import {
   Menu,
   ScanEye,
   Gauge,
+  GraduationCap,
   Settings as SettingsIcon,
   ServerCog,
   ShieldCheck,
@@ -37,24 +38,15 @@ import Settings from './pages/Settings'
 import Overview from './pages/Overview'
 import SceneLog from './pages/SceneLog'
 import Metrics from './pages/Metrics'
+import Training from './pages/Training'
 import Users from './pages/Users'
 import PageHeader from './components/PageHeader'
+import { useSite } from './site'
 import DeleteGroupDialog from './components/DeleteGroupDialog'
 import { useAuth } from './auth/authContext'
 import logo from './assets/vigil-logo-light.png'
 import './App.css'
 import './pages/Cameras.css'
-
-const zones = [
-  'All',
-  'Shop floor',
-  'Press area',
-  'Gate',
-  'Storage',
-  'Fire exit',
-  'Office',
-  'Other',
-]
 
 const zoneIcons = {
   'Shop floor': Factory,
@@ -63,6 +55,12 @@ const zoneIcons = {
   Storage: Layers,
   'Fire exit': Flame,
   Office: Building2,
+  Reception: UserRound,
+  'Open office': Building2,
+  'Meeting room': UsersIcon,
+  'Server room': ServerCog,
+  Entrance: DoorOpen,
+  Corridor: Layers,
   Other: Ellipsis,
 }
 
@@ -74,6 +72,7 @@ const navItems = [
   { page: 'alerts', label: 'Alerts', icon: Bell },
   { page: 'scene', label: 'Scene Log', icon: ScanEye },
   { page: 'metrics', label: 'Metrics', icon: Gauge },
+  { page: 'training', label: 'Training', icon: GraduationCap },
   { page: 'settings', label: 'Settings', icon: SettingsIcon },
   { page: 'users', label: 'Users', icon: UsersIcon, adminOnly: true },
 ]
@@ -206,6 +205,9 @@ function App() {
   const [deletingGroup, setDeletingGroup] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleteError, setDeleteError] = useState('')
+  const site = useSite(currentPage)
+  // the site's usual locations, plus any a camera already has from another site type
+  const zones = [...new Set(['All', ...site.locations, ...cameras.map(camera => camera.zone).filter(Boolean)])]
 
   // Fetch every camera and every group from the backend
   async function fetchCameras() {
@@ -379,7 +381,7 @@ function App() {
 
         <div className="sidebar-brand">
           <img src={logo} alt="VIGIL" className="sidebar-logo" />
-          <p className="sidebar-label">FACTORY MONITORING</p>
+          <p className="sidebar-label">{site.brand}</p>
         </div>
 
         <nav className="sidebar-nav">
@@ -437,6 +439,8 @@ function App() {
           <SceneLog onOpenAlerts={() => navigateTo('alerts')} />
         ) : currentPage === 'metrics' ? (
           <Metrics onOpenAlerts={() => navigateTo('alerts')} />
+        ) : currentPage === 'training' ? (
+          <Training onOpenAlerts={() => navigateTo('alerts')} />
         ) : currentPage === 'settings' ? (
           <Settings onOpenAlerts={() => navigateTo('alerts')} />
         ) : currentPage === 'users' && isAdmin ? (
@@ -515,7 +519,7 @@ function App() {
             <PageHeader
               icon={Video}
               title="Cameras"
-              subtitle="Monitor and manage your factory cameras"
+              subtitle={`Monitor and manage your ${site.place} cameras`}
               crumbs={['VIGIL', 'Cameras']}
               onOpenAlerts={() => navigateTo('alerts')}
               onRefresh={() => {
@@ -603,7 +607,7 @@ function App() {
                   <h3>No cameras found</h3>
                   <p>
                     {selectedZone === 'All'
-                      ? 'Add a DVR or camera to start monitoring your factory.'
+                      ? `Add a DVR or camera to start monitoring your ${site.place}.`
                       : `No cameras are assigned to ${selectedZone}.`}
                   </p>
                 </div>

@@ -1,6 +1,6 @@
 # VIGIL
 
-**A virtual safety and security officer for factories, running on the CCTV cameras they already have, with local detectors and Claude.**
+**A virtual safety and security officer for factories and offices, running on the CCTV cameras they already have, with local detectors and Claude.**
 
 ![VIGIL architecture](docs/architecture.png)
 
@@ -32,7 +32,7 @@ Face data is stored encrypted and deleted with the person. Appearance is held in
 | | |
 | --- | --- |
 | **What it does** | Turns existing CCTV into a structured scene log (who is in each zone, for how long, in what PPE, and whether gates and exits are open, closed or blocked), enforces safety rules written in plain English, and sends alerts with a video clip to WhatsApp. |
-| **Models used** | **Claude** (Anthropic API) for judging, the scene log, rule compiling and clip checks. **YOLO11-pose**, **YOLO26** and **YOLOE** on this server for people and objects. |
+| **Models used** | **Claude** (Anthropic API) for judging, the scene log, rule compiling and clip checks. **YOLO11-pose**, **YOLO26** and **YOLOE** on this server for people and objects. **YuNet**, **SFace** and **OSNet**, also on this server, to tell people apart. |
 | **Runs on** | FastAPI, React, go2rtc, YOLO11-pose + ByteTrack, Backblaze B2, deployed on a Vultr GPU server. |
 | **No new hardware** | Connects to the existing DVR/NVR over RTSP. |
 | **Privacy** | Names only on office sites, only for enrolled staff. Industrial sites follow people by an unnamed number with temporary records. All on this server. Alert clips and their details are what VIGIL needs to keep; full-footage recording is optional and can be switched off. |
@@ -66,17 +66,18 @@ We have access to a manufacturing factory and our office, where CCTV covers the 
 
 Vigil connects to the existing DVR/NVR over RTSP and turns video into a structured scene log: who is in each zone, for how long, whether they are wearing PPE, and whether gates and exits are open, closed or blocked. The safety officer writes rules in plain English ("alert if anyone is in the press area without a helmet"). Claude compiles each rule into a structured rule, and checks borderline events on a short clip before alerting, to keep false alarms low.
 
-Alerts go to WhatsApp with a video clip, plus a daily safety report. We report precision, recall, false alerts per camera per day, latency and cost per camera. Motion gating keeps the cost down. There is no face recognition.
+Alerts go to WhatsApp with a video clip, plus a daily safety report. We report precision, recall, false alerts per camera per day, latency and cost per camera. Motion gating keeps the cost down. Industrial sites name nobody; offices can opt in to naming enrolled staff.
 
 ## How it works
 
 1. **Connect.** go2rtc registers every camera and restreams it. Nothing is installed on the cameras.
 2. **Find and track people (local).** About 4 times a second per camera, YOLO11-pose finds every person and ByteTrack gives each a persistent ID. If nobody is in view and the picture is still, motion gating skips the model call.
-3. **Scene log (local).** Zones are drawn on each camera's picture (work areas, gates, fire exits). The scene tracker records a visit when a person's feet enter a zone, and closes it when they leave.
-4. **Decide.** Rules that geometry can answer (a person in a zone, lying down, a count, a distance, an object being there) are decided in code from the local detectors. For the rest, every few seconds Claude gets the full frame, a body crop and a head close-up of each tracked person, and all the rules for that camera. It answers one verdict per person per rule with a confidence and a reason. In the same answer it reports each person's PPE (worn, not worn, unclear) and each gate's state.
-5. **Confirm.** A violation must show in K of the last N scans (default 2 of 3) with enough confidence (default 60), then stays quiet for a cooldown (default 60 s).
-6. **Borderline check (Claude).** If the confidence is under 85, VIGIL cuts the seconds around the event from a rolling camera buffer, takes six frames with only the suspect boxed in red, and asks Claude again. A rejected alert is dropped and counted.
-7. **Alert.** The clip is cut, the people are boxed and the zone is shaded, then it is stored in Backblaze B2, saved in the database, shown in the web app, and sent to WhatsApp.
+3. **Keep people apart (local).** Faces and whole-body appearance link a person across tracks and cameras: an unnamed number on industrial sites, a name for enrolled staff in office areas.
+4. **Scene log (local).** Zones are drawn on each camera's picture (work areas, gates, fire exits). The scene tracker records a visit when a person's feet enter a zone, and closes it when they leave.
+5. **Decide.** Rules that geometry can answer (a person in a zone, lying down, a count, a distance, an object being there) are decided in code from the local detectors. For the rest, every few seconds Claude gets the full frame, a body crop and a head close-up of each tracked person, and all the rules for that camera. It answers one verdict per person per rule with a confidence and a reason. In the same answer it reports each person's PPE (worn, not worn, unclear) and each gate's state.
+6. **Confirm.** A violation must show in K of the last N scans (default 2 of 3) with enough confidence (default 60), then stays quiet for a cooldown (default 60 s).
+7. **Borderline check (Claude).** If the confidence is under 85, VIGIL cuts the seconds around the event from a rolling camera buffer, takes six frames with only the suspect boxed in red, and asks Claude again. A rejected alert is dropped and counted.
+8. **Alert.** The clip is cut, the people are boxed and the zone is shaded, then it is stored in Backblaze B2, saved in the database, shown in the web app, and sent to WhatsApp.
 
 ### Architecture
 
@@ -85,6 +86,7 @@ flowchart LR
     CAM["CCTV / DVR / NVR over RTSP"] --> G["go2rtc"]
     G --> D["Local detectors<br/>pose, YOLO26, YOLOE"]
     D --> T["ByteTrack"]
+    T --> I["Identity<br/>YuNet, SFace, OSNet"] --> A
     R["Plain-English rule"] --> C["Claude: rule compiler"] --> H["Person confirms"]
     T --> E{"Code rule engine"}
     H --> E
@@ -100,6 +102,8 @@ flowchart LR
 | Part | Where it lives | Job |
 | --- | --- | --- |
 | Local tracker | `backend/app/detector/tracking.py` | YOLO11-pose + ByteTrack, posture, persistent IDs |
+| Identity | `identity/`, `people_api.py`, `tags_api.py` | Face recognition, re-identification, person numbers, enrolment |
+| Desk activity | `activity.py`, `activity_api.py` | Office areas: at desk, on a phone, area empty |
 | Judge | `detector/judge.py`, `detector/llm_client.py` | Builds the Claude request, parses one verdict per person per rule |
 | Object detectors | `detector/objects.py` | YOLO26 and YOLOE on ONNX Runtime, or a model trained on site |
 | Code rule engine | `detector/engine.py` | Decides the rules geometry can answer |
@@ -113,7 +117,7 @@ flowchart LR
 | Metrics | `metrics.py`, `metrics_api.py` | Precision, recall, false alerts, latency, tokens and cost |
 | Storage | `storage.py`, `retention.py` | Backblaze B2, usage, automatic deletion of old files |
 | Settings | `settings_store.py`, `settings_api.py`, `system_status.py`, `recorders_api.py` | Live-editable detection values, storage, system health, recorders |
-| Web app | `frontend/src/` | React: Overview, Cameras, Alerts, Scene Log, Safety Rules, Metrics, Settings |
+| Web app | `frontend/src/` | React: Overview, Cameras, Alerts, Scene Log, People, Safety Rules, Metrics, Training, Settings |
 
 ## Who decides a rule
 
@@ -154,6 +158,10 @@ This does not retrain Claude. A trained model helps rules that code decides; abs
 - Plain-English rules with schedule (also past midnight), zone and minimum-duration enforcement.
 - Borderline events re-checked on a short clip before alerting.
 - Scene alerts for a person in a marked work area, missing PPE in a zone, a blocked gate or fire exit, and optional overstay. Each has a clip with the zone shaded, shown in violet.
+
+**People**
+- One unnamed number per person across cameras on industrial sites, with temporary short clips.
+- On office sites, desk activity and opt-in face recognition of enrolled staff.
 
 **Alerts**
 - Clips with boxes in the web app, filters by camera, group, type and source.
@@ -245,7 +253,7 @@ Many detection and storage values can also be changed on the Settings page witho
 docker compose up -d --build
 ```
 
-This starts go2rtc, the backend and the frontend, and replaces steps 2 to 5. The first object rule downloads its detector (about 300 MB for open-vocabulary objects).
+This starts go2rtc, the backend and the frontend, and replaces steps 2 to 5. The first object rule downloads its detector (about 300 MB for open-vocabulary objects). The face and re-identification models download the first time they are needed.
 
 ### 2. Install backend dependencies
 
@@ -259,7 +267,7 @@ python -m pip install -r backend\requirements.txt
 ### 3. Start go2rtc
 
 ```powershell
-docker compose up -d
+docker compose up -d go2rtc
 ```
 
 ### 4. Start the backend
@@ -313,6 +321,10 @@ curl -L -o backend/models/yolo11m-pose.pt https://github.com/ultralytics/assets/
 
 To serve over HTTPS (needed for WhatsApp receipts), put a reverse proxy such as Caddy in front of port `5173`, and set `COOKIE_SECURE=true`.
 
+### Run on a RunPod GPU pod
+
+A RunPod pod cannot run Docker. Package the app on your PC and run one script on the pod, which installs everything and starts it: see [deploy/runpod/README.md](deploy/runpod/README.md).
+
 ## Authentication
 
 Every API route requires a signed-in user, except `/`, `/health`, the sign-in endpoints under `/api/auth`, and `/api/whatsapp/webhook` (protected by Meta's verify token and request signature). There is no public registration: administrators create accounts under **Users**.
@@ -332,16 +344,19 @@ Automatic RTSP address generation covers Hikvision, Dahua and CP Plus recorders.
 backend/
   app/
     detector/          tracking, judge, confirm, verify, scene tracker, worker
+    identity/          face recognition, re-identification, person numbers
+    learning/          thresholds, labelled frames, training
     alerts/            WhatsApp Cloud API client and message formatter
     auth/              sign-in, sessions, password recovery, users
     *.py               API routes, clips, storage, retention, metrics, settings
   models/              bundled yolo11n-pose weights
   tools/               detection test script
 frontend/src/
-  pages/               Overview, Cameras, Alerts, Scene Log, Safety Rules, Metrics, Settings, Users
+  pages/               Overview, Cameras, Alerts, Scene Log, People, Safety Rules, Metrics, Training, Settings, Users
   components/          page header, zone editor, settings panels
 go2rtc/go2rtc.yaml     go2rtc configuration
 docker-compose.yml     go2rtc, backend and frontend
+deploy/runpod/         package and set up on a RunPod GPU pod
 start.sh               start / stop / status on a Linux host
 docs/architecture.png  architecture diagram
 ```
@@ -365,14 +380,15 @@ We would rather say plainly what is not done:
 - **Model latency.** Rules Claude judges wait for an API call, so alerts are not instant. VIGIL scans asynchronously and only calls the model when people are in view or the picture changes.
 - **The person detector can miss small, distant or partly hidden people.** The larger `yolo11m-pose` model helps a lot; a person it never finds cannot be judged.
 - **Open-vocabulary detectors miss small, distant or hidden objects.** Test each code rule on your own footage.
-- **Licences.** Ultralytics (YOLO11, YOLO26, YOLOE) is AGPL-3.0. Check it, and the model weights' terms, before shipping.
+- **Licences.** Ultralytics (YOLO11, YOLO26, YOLOE) is AGPL-3.0. Check it, and the model weights' terms, before shipping. The OSNet weights were trained on the MSMT17 research dataset.
+- **Telling people apart is not exact.** Small, turned or covered faces cannot be read, identical uniforms get mixed up, and a very different camera angle can give one person two numbers. It has not been measured on a real site.
 - **SAM 2.1**, a Meta model, is an optional stage that is off by default.
 - **WhatsApp** messages reach people outside the 24-hour window only through templates that Meta has approved.
 - **Zones are drawn by hand** on each camera, and rules about absence or state (a missing helmet, a closed door) are judged by Claude from the rule's wording.
 
 ## Conclusion
 
-Factories already own the cameras; what they lack is someone watching. VIGIL turns that unwatched video into a scene log, enforces safety rules a person can write in a sentence, and sends the supervisor a clip on WhatsApp, with local detectors and code handling what they can, and Claude doing the understanding, judging and double-checking. It adds no hardware, recognises no faces, keeps only the clips that matter, and measures its own precision, recall, false alerts and cost per camera, so a safety team can trust it, tune it, and see what it costs.
+Factories already own the cameras; what they lack is someone watching. VIGIL turns that unwatched video into a scene log, enforces safety rules a person can write in a sentence, and sends the supervisor a clip on WhatsApp, with local detectors and code handling what they can, and Claude doing the understanding, judging and double-checking. It adds no hardware, names nobody unless an office opts in, keeps only the clips that matter, and measures its own precision, recall, false alerts and cost per camera, so a safety team can trust it, tune it, and see what it costs.
 
 ## Notes
 

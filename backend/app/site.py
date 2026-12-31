@@ -43,4 +43,5 @@ def ppe_items() -> list[str]:
 def scan_needed_for(zones) -> bool:
     """Whether zones alone are a reason to ask the model: it reads PPE and gate
     states. Entry and overstay alerts are worked out locally."""
+    zones = [z for z in zones or [] if z.kind != "desk"]     # desk areas are read locally
     return bool(zones) and (bool(ppe_items()) or any(z.kind in ("gate", "exit") for z in zones))

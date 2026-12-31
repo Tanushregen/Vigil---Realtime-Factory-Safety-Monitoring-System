@@ -1,0 +1,6 @@
+.da-card .da-view { width: 100%; border-radius: 10px; display: block; }
+.da-note, .da-by { opacity: 0.75; }
+.da-table { width: 100%; border-collapse: collapse; margin-top: 14px; }
+.da-table th, .da-table td { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(128, 128, 128, 0.25); }
+.da-desk { color: #2f8f3a; font-weight: 600; }
+.da-phone { color: #d9730d; font-weight: 600; }

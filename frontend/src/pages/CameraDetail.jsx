@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { ArrowLeft, Video } from 'lucide-react'
 import PageHeader from '../components/PageHeader'
 import ZoneEditor from '../components/ZoneEditor'
+import DeskActivity from '../components/DeskActivity'
+import LivePeople from '../components/LivePeople'
 import { useSite } from '../site'
 
 function CameraDetail({ camera, onBack, onDeleted, onUpdated, onOpenAlerts }) {
@@ -115,6 +117,9 @@ function CameraDetail({ camera, onBack, onDeleted, onUpdated, onOpenAlerts }) {
       </section>
 
       <ZoneEditor cameraId={camera.id} />
+      {site.place === 'office'
+        ? <DeskActivity cameraId={camera.id} />
+        : <LivePeople cameraId={camera.id} />}
 
       <section className="detail-card">
         <h2>Camera Configuration</h2>

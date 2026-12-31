@@ -215,6 +215,7 @@ def _add_violation_columns():
     _add_columns("violations", {"zone_id": "INTEGER", "visit_id": "INTEGER"})
     _add_columns("violations", {"score": "FLOAT", "decided_by": "VARCHAR",
                                 "sample_id": "VARCHAR"})
+    _add_columns("zone_visits", {"person_no": "INTEGER"})
     _add_columns("alert_deliveries", {"message_ids": "TEXT", "receipts": "TEXT"})
     _add_columns("scan_stats", {"checked": "INTEGER NOT NULL DEFAULT 0",
                                 "rejected": "INTEGER NOT NULL DEFAULT 0",
@@ -362,11 +363,43 @@ class CameraZone(Base):
     id = Column(Integer, primary_key=True, index=True)
     camera_id = Column(Integer, nullable=False, index=True)
     name = Column(String, nullable=False)
-    kind = Column(String, nullable=False, default="area")     # area | gate | exit
+    kind = Column(String, nullable=False, default="area")     # area | gate | exit | desk
     polygon = Column(Text, nullable=False)
     # A person staying in an "area" zone raises a scene alert with a clip
     alert_on_entry = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=datetime.utcnow)
+
+
+# Office desk activity: seconds per area per local day (app/activity.py)
+class DeskActivity(Base):
+    __tablename__ = "desk_activity"
+
+    id = Column(Integer, primary_key=True, index=True)
+    camera_id = Column(Integer, nullable=False, index=True)
+    zone_id = Column(Integer, nullable=False, index=True)
+    day = Column(String, nullable=False)                      # YYYY-MM-DD
+    desk_seconds = Column(Float, nullable=False, default=0.0)
+    phone_seconds = Column(Float, nullable=False, default=0.0)
+    away_seconds = Column(Float, nullable=False, default=0.0)
+
+
+# Face recognition: people an administrator enrolled, with their consent (app/identity)
+class StaffMember(Base):
+    __tablename__ = "staff_members"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    consent_by = Column(String, nullable=False)               # who recorded it
+    consent_at = Column(DateTime, nullable=False)
+
+
+class StaffFace(Base):
+    __tablename__ = "staff_faces"
+
+    id = Column(Integer, primary_key=True, index=True)
+    staff_id = Column(Integer, nullable=False, index=True)
+    vector = Column(Text, nullable=False)                     # encrypted face numbers
+    thumbnail = Column(Text, nullable=False)                  # encrypted small face picture
 
 
 # Scene log: one row per visit of a tracked person to a zone (UTC times)
@@ -382,6 +415,7 @@ class ZoneVisit(Base):
     left_at = Column(DateTime, nullable=True)
     ppe = Column(Text, nullable=True)                          # JSON {"helmet": "yes", ...}
     ppe_at = Column(DateTime, nullable=True)
+    person_no = Column(Integer, nullable=True)      # industrial sites: the same on every camera
 
 
 # Scene log: the state of a gate or exit, written when it changes
@@ -393,3 +427,27 @@ class ZoneState(Base):
     zone_id = Column(Integer, nullable=False, index=True)
     state = Column(String, nullable=False)                     # open | closed | blocked
     observed_at = Column(DateTime, nullable=False, index=True)
+
+
+# Industrial sites: unnamed "Person #n" followed across cameras (app/identity/tags.py).
+# Temporary: deleted once not seen for TAG_KEEP_HOURS.
+class PersonTag(Base):
+    __tablename__ = "person_tags"
+    __table_args__ = {"sqlite_autoincrement": True}           # a number is never given out again
+
+    id = Column(Integer, primary_key=True)                    # the person's number
+    first_seen = Column(DateTime, nullable=False)
+    last_seen = Column(DateTime, nullable=False, index=True)
+    looks = Column(Text, nullable=True)                       # encrypted appearance numbers
+    faces = Column(Text, nullable=True)                       # encrypted face numbers
+
+
+class PersonSighting(Base):
+    __tablename__ = "person_sightings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    tag_id = Column(Integer, nullable=False, index=True)
+    camera_id = Column(Integer, nullable=False, index=True)
+    first_seen = Column(DateTime, nullable=False)
+    last_seen = Column(DateTime, nullable=False)
+    clip = Column(Text, nullable=True)                        # encrypted short MP4 of the person

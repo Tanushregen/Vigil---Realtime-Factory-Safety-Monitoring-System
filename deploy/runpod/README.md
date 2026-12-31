@@ -32,6 +32,13 @@ ssh -p PORT -L 5173:localhost:5173 -L 8555:localhost:8555 root@IP
 ```
 Then open http://localhost:5173 and sign in as usual.
 
+`setup.sh` installs the system packages, Node.js, the Python libraries (with the
+GPU build of ONNX Runtime) and the face models, then starts the app. Later,
+`./start.sh status`, `stop` or `restart` manage it.
+
+The `Dockerfile`s and `docker-compose.yml` are for your own machine or a normal
+server: a RunPod pod is itself a container and cannot run Docker.
+
 ## Real cameras
 The pod cannot reach cameras on your local network. Use a VPN on a machine there
 (for example Tailscale), or a relay that pushes the streams to the pod.

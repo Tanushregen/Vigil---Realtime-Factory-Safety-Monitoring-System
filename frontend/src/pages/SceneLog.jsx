@@ -6,7 +6,10 @@ import './SceneLog.css'
 const LIVE_MS = 5000
 
 const STATE_LABEL = { open: 'Open', closed: 'Closed', blocked: 'Blocked' }
-const KIND_LABEL = { area: 'Area', gate: 'Gate', exit: 'Fire exit' }
+const KIND_LABEL = { area: 'Area', gate: 'Gate', exit: 'Fire exit', desk: 'Office area' }
+
+// person numbers stay the same across cameras on industrial sites; empty until known
+const who = entry => (entry.person ? `Person #${entry.person}` : 'Person (identifying)')
 
 function formatDuration(totalSeconds) {
   const seconds = Math.max(0, Math.floor(totalSeconds))
@@ -169,7 +172,7 @@ function SceneLog({ onOpenAlerts }) {
                         <ul className="sl-people">
                           {zone.people.map(person => (
                             <li key={person.track_id}>
-                              <strong>Person #{person.track_id}</strong>
+                              <strong>{who(person)}</strong>
                               <span>
                                 {formatDuration((now - Date.parse(person.since)) / 1000)}
                               </span>
@@ -179,7 +182,7 @@ function SceneLog({ onOpenAlerts }) {
                                   type="button"
                                   className="sl-clip-btn"
                                   onClick={() =>
-                                    playClip(person.alert_id, `Person #${person.track_id} in ${zone.name}`)
+                                    playClip(person.alert_id, `${who(person)} in ${zone.name}`)
                                   }
                                 >
                                   <Play size={13} /> Clip
@@ -231,7 +234,7 @@ function SceneLog({ onOpenAlerts }) {
                         <td>{new Date(visit.entered_at).toLocaleString()}</td>
                         <td>{visit.camera_name || '-'}</td>
                         <td>{visit.zone_name || 'Deleted zone'}</td>
-                        <td>#{visit.track_id}</td>
+                        <td>{visit.person ? `#${visit.person}` : '-'}</td>
                         <td>{formatDuration(visit.duration_seconds)}</td>
                         <td>
                           <PpeBadges ppe={visit.ppe} />
@@ -249,7 +252,7 @@ function SceneLog({ onOpenAlerts }) {
                               onClick={() =>
                                 playClip(
                                   visit.alert_id,
-                                  `Person #${visit.track_id} in ${visit.zone_name || 'a deleted zone'}`
+                                  `${who(visit)} in ${visit.zone_name || 'a deleted zone'}`
                                 )
                               }
                             >

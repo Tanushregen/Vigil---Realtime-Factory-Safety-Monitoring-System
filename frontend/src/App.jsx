@@ -17,6 +17,7 @@ import {
   LogOut,
   Menu,
   ScanEye,
+  ScanFace,
   Gauge,
   GraduationCap,
   Settings as SettingsIcon,
@@ -36,6 +37,8 @@ import CameraDetail from './pages/CameraDetail'
 import SafetyRules from './pages/SafetyRules'
 import Settings from './pages/Settings'
 import Overview from './pages/Overview'
+import People from './pages/People'
+import TrackedPeople from './pages/TrackedPeople'
 import SceneLog from './pages/SceneLog'
 import Metrics from './pages/Metrics'
 import Training from './pages/Training'
@@ -71,6 +74,7 @@ const navItems = [
   { page: 'safety-rules', label: 'Safety Rules', icon: ShieldCheck },
   { page: 'alerts', label: 'Alerts', icon: Bell },
   { page: 'scene', label: 'Scene Log', icon: ScanEye },
+  { page: 'people', label: 'People', icon: ScanFace, adminOnly: true },
   { page: 'metrics', label: 'Metrics', icon: Gauge },
   { page: 'training', label: 'Training', icon: GraduationCap },
   { page: 'settings', label: 'Settings', icon: SettingsIcon },
@@ -437,6 +441,8 @@ function App() {
           <Alerts />
         ) : currentPage === 'scene' ? (
           <SceneLog onOpenAlerts={() => navigateTo('alerts')} />
+        ) : currentPage === 'people' && isAdmin ? (
+          <People onOpenAlerts={() => navigateTo('alerts')} />
         ) : currentPage === 'metrics' ? (
           <Metrics onOpenAlerts={() => navigateTo('alerts')} />
         ) : currentPage === 'training' ? (

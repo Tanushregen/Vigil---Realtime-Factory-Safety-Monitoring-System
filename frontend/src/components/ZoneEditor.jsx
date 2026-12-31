@@ -7,9 +7,10 @@ const KINDS = [
   { value: 'area', label: 'Area', hint: 'a work area, such as the press area' },
   { value: 'gate', label: 'Gate', hint: 'its open / closed / blocked state is logged' },
   { value: 'exit', label: 'Fire exit', hint: 'its open / closed / blocked state is logged' },
+  { value: 'desk', label: 'Office area', hint: 'desk activity and phone use are shown', office: true },
 ]
 
-const KIND_ICON = { area: Layers, gate: DoorOpen, exit: DoorOpen }
+const KIND_ICON = { area: Layers, gate: DoorOpen, exit: DoorOpen, desk: MapPin }
 
 function polygonPoints(polygon) {
   return polygon.map(([x, y]) => `${x},${y}`).join(' ')
@@ -293,7 +294,7 @@ function ZoneEditor({ cameraId }) {
               value={form.kind}
               onChange={event => setForm({ ...form, kind: event.target.value })}
             >
-              {KINDS.map(kind => (
+              {KINDS.filter(kind => !kind.office || site.place === 'office').map(kind => (
                 <option key={kind.value} value={kind.value}>
                   {kind.label} - {kind.hint}
                 </option>

@@ -23,8 +23,9 @@ def start_detectors() -> None:
     global _warned_no_key, _logged_none_enabled
     from app.detector import config, llm_client
     from app.detector.worker import CameraWorker
+    from app.identity import tags
 
-    if not llm_client.is_configured() and not config.FALL_DETECTION:
+    if not llm_client.is_configured() and not config.FALL_DETECTION and not tags.enabled():
         if not _warned_no_key:
             logger.warning("[detector] ANTHROPIC_API_KEY is not set - violation detection is OFF")
             _warned_no_key = True

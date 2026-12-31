@@ -9,7 +9,7 @@ from app.health import check_camera_health
 from fastapi import FastAPI, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.db import init_db, get_db, DVR, Camera, SessionLocal, CameraGroup, CameraGroupMember, SafetyPrompt, CameraHealthHistory, Violation, CameraZone, ZoneState, ZoneVisit, ScanStat, MissedEvent, AlertDelivery
+from app.db import init_db, get_db, DVR, Camera, SessionLocal, CameraGroup, CameraGroupMember, SafetyPrompt, CameraHealthHistory, Violation, CameraZone, ZoneState, ZoneVisit, ScanStat, MissedEvent, AlertDelivery, DeskActivity, PersonSighting
 from app.crypto import encrypt_password, decrypt_password
 from app.rtsp import build_urls, validate_rtsp_stream
 from app.schemas import CameraGroupUpdate, DVRCreate,CameraUpdate, CameraManualCreate, CameraRTSPUpdate, SafetyPromptCreate, SafetyPromptEnabledUpdate, CameraGroupCreate, CameraGroupUpdate, SafetyPromptCreate, SafetyPromptUpdate, SafetyPromptEnabledUpdate
@@ -44,6 +44,10 @@ from app import notify
 from app.violations_api import router as violations_router
 from app.scene_api import router as scene_router
 from app.learning_api import router as learning_router
+from app.activity_api import router as activity_router
+from app.people_api import router as people_router
+from app.tags_api import router as tags_router
+from app.identity import tags
 from app.learning import dataset as learning_samples
 from app.detector.scene import close_stale_visits
 
@@ -64,6 +68,9 @@ app.include_router(whatsapp_webhook_router)
 app.include_router(settings_router)
 app.include_router(recorders_router)
 app.include_router(learning_router)
+app.include_router(activity_router)
+app.include_router(people_router)
+app.include_router(tags_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=auth_config.ALLOWED_ORIGINS,
@@ -187,6 +194,11 @@ async def monitor_go2rtc():
 
         except Exception:
             logger.exception("go2rtc recovery check failed")
+
+        try:
+            tags.registry.purge()     # temporary person records expire even with go2rtc down
+        except Exception:
+            logger.exception("could not delete expired person records")
 
         await asyncio.sleep(10)
 recovery_task = None                       
@@ -747,6 +759,7 @@ def remove_camera(camera: Camera, db: Session) -> dict:
     # 4. go2rtc stream
     try:
         delete_stream(f"cam{camera_id}")
+        delete_stream(f"cam{camera_id}_main")
     except Exception:
         logger.warning("Could not remove go2rtc stream for camera %s", camera_id)
 
@@ -760,7 +773,7 @@ def remove_camera(camera: Camera, db: Session) -> dict:
             .filter(Violation.camera_id == camera_id)
             .delete(synchronize_session=False)
         )
-        for model in (ZoneVisit, ZoneState, CameraZone, ScanStat, MissedEvent):
+        for model in (ZoneVisit, ZoneState, CameraZone, ScanStat, MissedEvent, DeskActivity, PersonSighting):
             db.query(model).filter(model.camera_id == camera_id).delete(
                 synchronize_session=False)
         db.delete(camera)

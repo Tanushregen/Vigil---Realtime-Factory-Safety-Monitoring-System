@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from app import zones as zone_module
 from app.db import SessionLocal, ZoneState, ZoneVisit
 from app.detector import config
+from app.identity import tags
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +57,17 @@ class SceneTracker:
         except Exception:
             logger.exception("[scene] cam%s: could not update the scene log", self.camera_id)
             return []
+
+    def _number(self, track_id: int) -> int | None:
+        return tags.registry.number(self.camera_id, track_id) if tags.enabled() else None
+
+    def _who(self, track_id: int) -> str:
+        """Never a tracker number on a site where people are followed: it would look like
+        a person number and mean someone else."""
+        if not tags.enabled():
+            return f"Person #{track_id}"
+        number = self._number(track_id)
+        return f"Person #{number}" if number else "A person"
 
     def _event(self, kind: str, zone_id: int, violation_type: str, label: str,
                description: str, track_id: int | None = None,
@@ -98,8 +110,8 @@ class SceneTracker:
                         self._entry_alert_at[key[0]] = now
                         events.append(self._event(
                             "zone_entry", key[0], "scene_zone_entry",
-                            f"#{key[1]} in {zone.name}",
-                            f"Person #{key[1]} entered {zone.name}", key[1], visit["id"]))
+                            f"{self._who(key[1])} in {zone.name}",
+                            f"{self._who(key[1])} entered {zone.name}", key[1], visit["id"]))
                 limit = config.SCENE_STAY_ALERT_MIN * 60
                 if (config.SCENE_ALERTS and limit > 0 and "stay" not in visit["alerted"]
                         and now - visit["entered"] >= limit):
@@ -107,8 +119,8 @@ class SceneTracker:
                     zone = self._zones.get(key[0])
                     minutes = round((now - visit["entered"]) / 60)
                     events.append(self._event(
-                        "overstay", key[0], "scene_overstay", f"#{key[1]} stayed {minutes} min",
-                        f"Person #{key[1]} has been in {zone.name if zone else 'the zone'} "
+                        "overstay", key[0], "scene_overstay", f"{self._who(key[1])} stayed {minutes} min",
+                        f"{self._who(key[1])} has been in {zone.name if zone else 'the zone'} "
                         f"for {minutes} min", key[1], visit["id"]))
 
         zone_ids = {zone.id for zone in zones}
@@ -129,6 +141,7 @@ class SceneTracker:
         try:
             row = ZoneVisit(camera_id=self.camera_id, zone_id=zone_id, track_id=track_id,
                             entered_at=_utc(visit["entered"]), last_seen=_utc(visit["last_seen"]),
+                            person_no=self._number(track_id),
                             ppe=json.dumps(visit["ppe"]) if visit["ppe"] else None)
             db.add(row)
             db.commit()
@@ -157,6 +170,11 @@ class SceneTracker:
                     continue
                 db.query(ZoneVisit).filter(ZoneVisit.id == visit["id"]).update(
                     {"last_seen": _utc(visit["last_seen"])})
+            for (_, track_id), visit in self._open.items():
+                number = self._number(track_id)
+                if visit["id"] is not None and number:
+                    db.query(ZoneVisit).filter(ZoneVisit.id == visit["id"]).update(
+                        {"person_no": number})
             db.commit()
         finally:
             db.close()
@@ -195,8 +213,8 @@ class SceneTracker:
                         zone = self._zones.get(zone_id)
                         events.append(self._event(
                             "ppe_missing", zone_id, f"scene_missing_{item}",
-                            f"#{track_id} no {item}",
-                            f"Person #{track_id} in {zone.name if zone else 'the zone'} "
+                            f"{self._who(track_id)} no {item}",
+                            f"{self._who(track_id)} in {zone.name if zone else 'the zone'} "
                             f"is not wearing {item}", track_id, visit["id"]))
                 if visit["id"] is not None:        # a visit not logged yet saves it when it is
                     db.query(ZoneVisit).filter(ZoneVisit.id == visit["id"]).update(

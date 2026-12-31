@@ -8,6 +8,25 @@
 
 Set **Settings → Detection → Site type** to Industrial or Office (or `SITE_TYPE` in `.env`). It sets what the models are told about the cameras and the wording on screen. Office turns the PPE checks off.
 
+### Following people on an industrial site
+
+While analysis is on, each person gets an unnamed number (Person #1) that stays the same on every camera. The Scene Log, alerts, the camera page and the **People** page use it, and the People page shows a short clip of each person per camera.
+
+- Matching is by face where one is at least about 40 pixels wide, otherwise by clothes and build. **People in the same uniform can be mixed up**, and someone seen from a very different angle may get a second number.
+- Appearance data and clips are encrypted in the local database and deleted once a person has not been seen for 24 hours (Settings, **Forget a person after**). It is biometric data: tell the people on site.
+- On cameras added through a DVR or NVR, faces are read from the sharper main stream while people are in view (**Read faces from the main stream**, or `FACE_MAIN_STREAM=0`). It costs extra processing and network use. A camera added by its own address uses that one stream, so give it the main stream address.
+- Switch it off with **Follow people across cameras**, or `PERSON_TAGS=0`.
+
+### Naming people in an office
+
+On an office site, a zone of type **Office area** shows live desk activity (at desk, on a phone, area empty). People inside it are followed through the day:
+
+- **Face recognition** (YuNet + SFace) names staff an administrator has enrolled on the **People** page, with their written consent recorded. Everyone else is "Unknown".
+- **Re-identification** (OSNet) keeps the same name or number when someone is hidden, leaves and returns, or appears on another camera, going by clothes and build. It is weaker than a face: similar uniforms get mixed up.
+- A face needs to be at least about 40 pixels wide. High ceiling cameras often cannot manage this; a camera near head height at the entrance works best (draw an Office area there too).
+
+Face data is stored encrypted and deleted with the person. Appearance is held in memory only and forgotten at the end of the day. Saved totals are per area, never per person. The models download on first use; the published OSNet weights were trained on the MSMT17 research dataset, so check its terms before commercial use.
+
 ## Project details
 
 | | |
@@ -16,7 +35,7 @@ Set **Settings → Detection → Site type** to Industrial or Office (or `SITE_T
 | **Models used** | **Claude** (Anthropic API) for judging, the scene log, rule compiling and clip checks. **YOLO11-pose**, **YOLO26** and **YOLOE** on this server for people and objects. |
 | **Runs on** | FastAPI, React, go2rtc, YOLO11-pose + ByteTrack, Backblaze B2, deployed on a Vultr GPU server. |
 | **No new hardware** | Connects to the existing DVR/NVR over RTSP. |
-| **Privacy** | No face recognition. Alert clips and their details are what VIGIL needs to keep; full-footage recording is optional and can be switched off. |
+| **Privacy** | Names only on office sites, only for enrolled staff. Industrial sites follow people by an unnamed number with temporary records. All on this server. Alert clips and their details are what VIGIL needs to keep; full-footage recording is optional and can be switched off. |
 
 ## Live test
 
@@ -152,7 +171,9 @@ This does not retrain Claude. A trained model helps rules that code decides; abs
 
 ## Privacy and data
 
-- **No face recognition.** Nothing in VIGIL identifies anyone.
+- **Names are opt-in and office only.** See [Naming people in an office](#naming-people-in-an-office).
+
+- **Industrial sites name nobody**, but do keep temporary face and appearance data to number people across cameras. See [Following people on an industrial site](#following-people-on-an-industrial-site).
 - **Only what is needed is kept.** Alert clips and their details are stored. Continuous recording of full footage is optional: switch it off under Settings, Storage, and only alert clips and their details are stored.
 - **Training frames.** Pictures kept for labelling contain people. They stay on this server; turn them off with `LEARNING_SAMPLES=0`. Deleting a camera deletes its frames.
 - **Retention.** Set how many days alert clips and recordings are kept; older ones are deleted for good.

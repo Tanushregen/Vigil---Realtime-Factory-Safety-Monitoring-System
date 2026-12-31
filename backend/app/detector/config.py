@@ -87,6 +87,11 @@ SEGMENT_DIM = _float("DETECTOR_SEGMENT_DIM", 0.2)   # brightness kept outside th
 
 # --- What the cameras watch: "industrial" or "office" (app/site.py) -----------
 SITE_TYPE = _str("SITE_TYPE", "industrial").strip().lower()
+# industrial sites: follow each person as "Person #n" across cameras (app/identity/tags.py)
+PERSON_TAGS = _str("PERSON_TAGS", "1") in ("1", "true", "yes")
+# read faces from the main stream of DVR cameras (app/identity/hires.py)
+FACE_MAIN_STREAM = _str("FACE_MAIN_STREAM", "1") in ("1", "true", "yes")
+TAG_KEEP_HOURS = int(_str("TAG_KEEP_HOURS", "24"))
 
 # --- Scene log: zones, dwell time, PPE and gate state, saved to the database ---
 SCENE_LOG = _str("SCENE_LOG", "1") in ("1", "true", "yes")

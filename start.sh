@@ -21,6 +21,9 @@ GO2RTC_URL="https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_li
 
 log() { echo "[vigil] $*"; }
 
+# the Node.js that deploy/runpod/setup.sh unpacks into this folder
+if [[ -x "$ROOT/.node/bin/node" ]]; then export PATH="$ROOT/.node/bin:$PATH"; fi
+
 load_env() {
   if [[ ! -f .env ]]; then
     echo "Missing $ROOT/.env - copy .env.example to .env and fill it in." >&2
@@ -30,6 +33,8 @@ load_env() {
   # shellcheck disable=SC1091
   source .env
   set +a
+  # alert and recording times are local: a rented server's clock is usually UTC
+  export TZ="${TZ:-${VIGIL_LOCAL_TZ:-Asia/Kolkata}}"
   for key in FERNET_KEY JWT_SECRET_KEY; do
     if [[ -z "${!key:-}" ]]; then
       echo "$key is empty in .env" >&2

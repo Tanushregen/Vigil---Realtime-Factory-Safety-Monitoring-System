@@ -1,0 +1,19 @@
+.pp-card { border: 1px solid rgba(128, 128, 128, 0.25); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+.pp-card h2 { margin: 0 0 8px; }
+.pp-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.pp-form input:not([type='checkbox']) { padding: 9px 12px; min-width: 220px; }
+.pp-form button, .pp-upload, .pp-delete { padding: 9px 16px; border-radius: 8px; border: 1px solid rgba(128, 128, 128, 0.4); background: transparent; color: inherit; cursor: pointer; }
+.pp-form button:disabled, .pp-delete:disabled { opacity: 0.5; cursor: default; }
+.pp-upload input { display: block; margin-top: 6px; }
+.pp-person { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.pp-photos { display: flex; gap: 8px; flex-wrap: wrap; }
+.pp-photos img { width: 72px; height: 72px; border-radius: 8px; object-fit: cover; }
+.pp-actions { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
+.pp-delete { display: inline-flex; align-items: center; gap: 6px; }
+.pp-note { opacity: 0.75; }
+.pp-error { color: #d93025; }
+.pp-clips { display: flex; gap: 12px; flex-wrap: wrap; }
+.pp-clips figure { margin: 0; width: 120px; }
+.pp-clips video, .pp-noclip { width: 120px; height: 240px; border-radius: 8px; background: #000; }
+.pp-noclip { display: flex; align-items: center; justify-content: center; color: #aaa; font-size: 13px; }
+.pp-clips figcaption small { display: block; opacity: 0.7; }

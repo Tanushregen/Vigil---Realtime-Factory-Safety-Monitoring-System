@@ -10,7 +10,8 @@ from sqlalchemy.orm import Session
 
 from sqlalchemy import func
 
-from app.db import Camera, CameraZone, Violation, ZoneState, ZoneVisit, get_db
+from app.identity import tags
+from app.db import Camera, CameraZone, DeskActivity, Violation, ZoneState, ZoneVisit, get_db
 from app.zones import KINDS, parse_polygon
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ def _validate_polygon(value: list[list[float]]) -> list[list[float]]:
 
 class ZoneCreate(BaseModel):
     name: str = Field(min_length=1, max_length=60)
-    kind: Literal["area", "gate", "exit"] = "area"
+    kind: Literal["area", "gate", "exit", "desk"] = "area"
     polygon: list[list[float]]
     alert_on_entry: bool = True
 
@@ -59,7 +60,7 @@ class ZoneCreate(BaseModel):
 
 class ZoneUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=60)
-    kind: Optional[Literal["area", "gate", "exit"]] = None
+    kind: Optional[Literal["area", "gate", "exit", "desk"]] = None
     polygon: Optional[list[list[float]]] = None
     alert_on_entry: Optional[bool] = None
 
@@ -161,6 +162,7 @@ def delete_zone(zone_id: int, db: Session = Depends(get_db)):
 
     db.query(ZoneVisit).filter(ZoneVisit.zone_id == zone_id).delete(synchronize_session=False)
     db.query(ZoneState).filter(ZoneState.zone_id == zone_id).delete(synchronize_session=False)
+    db.query(DeskActivity).filter(DeskActivity.zone_id == zone_id).delete(synchronize_session=False)
     db.delete(zone)
     db.commit()
     return {"message": "Zone deleted successfully"}
@@ -221,6 +223,7 @@ def scene_live(camera_id: Optional[int] = None, db: Session = Depends(get_db)):
             "visit_id": visit.id,
             "alert_id": alerts.get(visit.id),
             "track_id": visit.track_id,
+            "person": visit.person_no if tags.enabled() else visit.track_id,
             "since": _iso(visit.entered_at),
             "seconds": int((now - visit.entered_at).total_seconds()),
             "ppe": _ppe(visit.ppe),
@@ -312,6 +315,7 @@ def scene_visits(
             "zone_name": name,
             "zone_kind": kind,
             "track_id": row.track_id,
+            "person": row.person_no if tags.enabled() else row.track_id,
             "entered_at": _iso(row.entered_at),
             "left_at": _iso(row.left_at),
             "present": present,

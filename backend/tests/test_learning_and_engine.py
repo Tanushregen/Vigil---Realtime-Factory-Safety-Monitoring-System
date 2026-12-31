@@ -13,12 +13,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import cv2
 import numpy as np
 from sqlalchemy import create_engine
 
-from app import db, rule_compiler, settings_store, site
+from app import activity, db, rule_compiler, settings_store, site
 from app.detector import config, engine, judge, rules, worker
 from app.detector.engine import Detection
+from app.identity import resolver, store, tags
 from app.learning import dataset, registry, thresholds, train
 from app.zones import Zone
 
@@ -289,6 +291,289 @@ class SiteTypeTest(unittest.TestCase):
     def test_unknown_choice_is_refused(self):
         with self.assertRaises(settings_store.SettingError):
             settings_store.coerce(settings_store.BY_KEY["site_type"], "moon base")
+
+
+class DeskActivityTest(unittest.TestCase):
+    def setUp(self):
+        self.before = config.SITE_TYPE
+        config.SITE_TYPE = "office"
+        self.zone = Zone(1, "desks", "desk", ((0, 0), (1, 0), (1, 1), (0, 1)))
+
+    def tearDown(self):
+        config.SITE_TYPE = self.before
+
+    def test_only_office_areas_on_an_office_site(self):
+        area = Zone(2, "lobby", "area", self.zone.polygon)
+        self.assertEqual(activity.desk_zones([self.zone, area]), [self.zone])
+        config.SITE_TYPE = "industrial"
+        self.assertEqual(activity.desk_zones([self.zone]), [])
+
+    def test_phone_must_be_at_a_hand_or_the_head(self):
+        keypoints = np.zeros((17, 3))
+        keypoints[activity.R_WRIST] = (100, 200, 0.9)
+        box = (50, 50, 250, 450)
+        self.assertTrue(activity.holding_phone(box, keypoints, [(90, 190, 110, 215)]))
+        self.assertFalse(activity.holding_phone(box, keypoints, [(200, 420, 230, 440)]))
+
+    def test_time_is_split_between_desk_phone_and_away(self):
+        person = SimpleNamespace(track_id=5, box=(10, 10, 60, 90), keypoints=np.zeros((17, 3)))
+        frame = np.zeros((100, 100, 3), np.uint8)
+        monitor = activity.DeskMonitor(99)
+        no_models = resolver.Day(engine=FakeFaces(ready=False), staff=dict)
+        with mock.patch.object(activity.resolver, "day", no_models), \
+                mock.patch.object(activity.objects.detectors, "ready", return_value=True), \
+                mock.patch.object(activity, "_phones_near", return_value=[]), \
+                mock.patch.object(activity, "holding_phone", side_effect=[False, False, True]):
+            now = time.time()
+            for i in range(3):
+                monitor.read(now - 6 + i * 2, frame, [person], [self.zone])
+            monitor.read(now + 2, frame, [], [self.zone])
+        desk, phone, away = next(iter(monitor._pending.values()))
+        self.assertEqual((desk, phone), (2, 2))
+        self.assertGreater(away, 0)
+
+
+def unit(i):
+    v = np.zeros(8, np.float32)
+    v[i] = 1.0
+    return v
+
+
+class FakeFaces:
+    """Stands in for the three models: the picture's colours say who and what is seen.
+    Blue channel = clothes (0-7), green channel = face (1-7, 0 = no face visible)."""
+
+    def __init__(self, ready=True):
+        self.is_ready = ready
+
+    def ready(self):
+        return self.is_ready
+
+    def body_vector(self, crop):
+        return unit(int(crop[-1, 0, 0]))
+
+    def faces(self, head):
+        if not head[0, 0, 1]:
+            return []
+        return [np.array([0, 0, 60, 60] + [0] * 11, np.float32)]
+
+    def face_vector(self, head, face):
+        return unit(int(head[0, 0, 1]))
+
+
+class IdentityTest(unittest.TestCase):
+    def setUp(self):
+        self.staff = {}
+        self.day = resolver.Day(engine=FakeFaces(), staff=lambda: self.staff)
+
+    def see(self, *who, day="d1", camera=1):
+        """who = (track id, clothes, face). -> {track id: name shown}"""
+        frame = np.zeros((400, 1200, 3), np.uint8)
+        people = []
+        for slot, (track, clothes, face) in enumerate(who):
+            x = slot * 200
+            frame[0:400, x:x + 100] = (clothes, face, 0)
+            people.append(SimpleNamespace(track_id=track, box=(x, 40, x + 100, 340)))
+        found = self.day.resolve(day, camera, frame, people)
+        return {t: self.day.name(i) for t, i in found.items()}
+
+    def settle(self, *who, **kw):
+        for _ in range(resolver.SETTLE):
+            names = self.see(*who, **kw)
+        return names
+
+    def test_a_new_track_in_the_same_clothes_is_the_same_person(self):
+        self.assertEqual(self.settle((1, 3, 0))[1], "Unknown 1")
+        self.see()                                          # walks out
+        self.assertEqual(self.see((9, 3, 0))[9], "Unknown 1")
+        self.assertEqual(self.see((9, 3, 0), camera=2)[9], "Unknown 1")
+
+    def test_different_clothes_are_someone_else(self):
+        self.settle((1, 3, 0))
+        self.assertEqual(self.settle((2, 4, 0))[2], "Unknown 2")
+
+    def test_two_people_in_one_picture_never_share_an_identity(self):
+        self.settle((1, 3, 0))
+        names = self.settle((1, 3, 0), (2, 3, 0))
+        self.assertNotEqual(names[1], names[2])
+
+    def test_a_face_names_someone_and_clothes_carry_the_name(self):
+        self.staff = {7: ("Asha", np.stack([unit(2)]))}
+        self.assertEqual(self.see((1, 3, 2))[1], "Asha")    # an exact match needs one look
+        self.see()
+        self.assertEqual(self.see((8, 3, 0))[8], "Asha")    # back turned, new track
+        self.assertEqual(next(iter(self.day.people.values())).by, "clothing")
+
+    def test_an_unknown_who_shows_their_face_takes_the_name(self):
+        self.staff = {7: ("Asha", np.stack([unit(2)]))}
+        self.assertEqual(self.settle((1, 3, 0))[1], "Unknown 1")
+        self.assertEqual(self.see((1, 3, 2))[1], "Asha")
+        self.assertEqual(len(self.day.people), 1)
+
+    def test_a_face_overrules_matching_clothes(self):
+        self.staff = {7: ("Asha", np.stack([unit(2)]))}
+        self.see((1, 3, 2))
+        self.see()
+        self.assertEqual(self.see((8, 3, 0))[8], "Asha")    # same jacket ...
+        for _ in range(resolver.FACE_VOTES):
+            names = self.see((8, 3, 5))                     # ... but another face
+        self.assertTrue(names[8].startswith("Unknown"), names)
+        self.assertTrue(self.see((8, 3, 5))[8].startswith("Unknown"))
+
+    def test_someone_removed_from_the_list_is_no_longer_named(self):
+        self.staff = {7: ("Asha", np.stack([unit(2)]))}
+        self.see((1, 3, 2))
+        self.staff = {}
+        self.assertNotEqual(self.see((1, 3, 0))[1], "Asha")
+
+    def test_passers_by_who_never_became_anyone_are_dropped(self):
+        self.settle((1, 3, 0))
+        self.see((2, 4, 0))                                 # one glimpse
+        with mock.patch.object(resolver.time, "monotonic",
+                               return_value=time.monotonic() + resolver.TRACK_KEEP + 1):
+            self.see()
+        self.assertEqual([i.number for i in self.day.people.values()], [1])
+
+    def test_a_new_day_forgets_everyone(self):
+        self.settle((1, 3, 0))
+        self.settle((2, 4, 0))
+        self.assertEqual(self.settle((5, 4, 0), day="d2")[5], "Unknown 1")
+
+
+class EnrolmentTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.engine = create_engine(f"sqlite:///{Path(self.tmp.name) / 't.db'}")
+        db.Base.metadata.create_all(self.engine)
+        self.old_bind = db.SessionLocal.kw["bind"]
+        db.SessionLocal.configure(bind=self.engine)
+        store.invalidate()
+        self.session = db.SessionLocal()
+        ok, png = cv2.imencode(".png", np.full((200, 200, 3), 120, np.uint8))
+        self.photo = png.tobytes()
+
+    def tearDown(self):
+        self.session.close()
+        db.SessionLocal.configure(bind=self.old_bind)
+        store.invalidate()
+        self.engine.dispose()
+        self.tmp.cleanup()
+
+    def add(self, member, faces, vector=None):
+        with mock.patch.object(store.models, "faces", return_value=faces), \
+                mock.patch.object(store.models, "face_vector", return_value=vector):
+            return store.add_photo(self.session, member, self.photo)
+
+    def test_only_one_clear_face_is_accepted_and_it_is_stored_encrypted(self):
+        member = store.add_member(self.session, "Asha", "admin")
+        face = np.array([10, 10, 100, 100] + [0] * 11, np.float32)
+        small = np.array([10, 10, 40, 40] + [0] * 11, np.float32)
+        for faces in ([], [face, face], [small]):
+            with self.assertRaises(ValueError):
+                self.add(member, faces)
+        row = self.add(member, [face], unit(2))
+        self.assertNotEqual(row.vector.encode(), unit(2).tobytes())
+        name, vectors = store.gallery()[member.id]
+        self.assertEqual(name, "Asha")
+        np.testing.assert_array_equal(vectors[0], unit(2))
+
+        other = store.add_member(self.session, "Ravi", "admin")
+        with self.assertRaises(ValueError):                 # Asha's face again
+            self.add(other, [face], unit(2))
+
+        store.remove_member(self.session, member)
+        self.assertEqual(store.gallery(), {})
+        self.assertEqual(self.session.query(db.StaffFace).count(), 0)
+
+
+class PersonTagTest(TempData):
+    """Industrial sites: one unnamed number per person on every camera."""
+
+    def setUp(self):
+        super().setUp()
+        for name, value in (("SITE_TYPE", "industrial"), ("PERSON_TAGS", True),
+                            ("TAG_KEEP_HOURS", 24)):
+            patch = mock.patch.object(config, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.registry = tags.Registry(engine=FakeFaces())
+        self.now = time.time()
+
+    def see(self, *who, camera=1, times=1):
+        """who = (track id, clothes, face). -> {track id: person number}"""
+        frame = np.zeros((400, 1200, 3), np.uint8)
+        people = []
+        for slot, (track, clothes, face) in enumerate(who):
+            x = slot * 200
+            frame[0:400, x:x + 100] = (clothes, face, 0)
+            people.append(SimpleNamespace(track_id=track, box=(x, 40, x + 100, 340)))
+        for _ in range(times):
+            self.now += 0.5
+            found = self.registry.resolve(camera, frame, people, self.now)
+        return found
+
+    def settle(self, *who, camera=1):
+        return self.see(*who, camera=camera, times=resolver.SETTLE)
+
+    def test_one_number_across_tracks_and_cameras_and_a_restart(self):
+        self.assertIsNone(self.see((1, 3, 0))[1])           # not from one glimpse
+        self.assertEqual(self.settle((1, 3, 0))[1], 1)
+        self.see()
+        self.assertEqual(self.settle((9, 3, 0))[9], 1)
+        self.assertEqual(self.settle((4, 3, 0), camera=2)[4], 1)
+        self.assertEqual(self.settle((2, 4, 0), camera=2)[2], 2)
+        self.registry = tags.Registry(engine=FakeFaces())   # the server restarted
+        self.assertEqual(self.settle((7, 4, 0), camera=3)[7], 2)
+
+    def test_two_people_in_one_picture_get_two_numbers(self):
+        found = self.settle((1, 3, 0), (2, 3, 0))
+        self.assertEqual(sorted(found.values()), [1, 2])
+
+    def test_a_face_joins_two_numbers_and_the_first_one_stays(self):
+        self.settle((1, 3, 2))
+        self.settle((2, 4, 0), camera=2)                    # other clothes, face unseen
+        self.registry.sighting(2, 2, self.now)
+        self.assertEqual(self.see((2, 4, 2), camera=2)[2], 1)
+        session = db.SessionLocal()
+        self.assertEqual([r.tag_id for r in session.query(db.PersonSighting)], [1])
+        self.assertEqual(session.query(db.PersonTag).count(), 1)
+        session.close()
+
+    def test_records_are_encrypted_and_expire_and_numbers_are_not_reused(self):
+        self.settle((1, 3, 0))
+        self.registry.sighting(1, 1, self.now)
+        self.registry.set_clip(1, 1, b"not really a clip")
+        session = db.SessionLocal()
+        self.assertNotIn("not really", session.query(db.PersonSighting).one().clip)
+        session.close()
+        self.registry.purge(self.now + 25 * 3600, force=True)
+        session = db.SessionLocal()
+        self.assertEqual((session.query(db.PersonTag).count(),
+                          session.query(db.PersonSighting).count()), (0, 0))
+        session.close()
+        self.assertEqual(self.settle((5, 3, 0))[5], 2)
+
+    def test_alert_texts_use_person_numbers(self):
+        text = worker._renumber("Person #7 has no helmet, unlike #8", {7: 2}, 7)
+        self.assertEqual(text, "Person #2 has no helmet, unlike a person")
+
+    def test_a_face_too_small_in_the_sub_stream_is_read_from_the_main_one(self):
+        small = np.zeros((200, 300, 3), np.uint8)
+        sharp = np.zeros((800, 1200, 3), np.uint8)
+        sharp[:, :, 1] = 4                                  # a face only the sharp picture has
+        p = SimpleNamespace(track_id=1, box=(100, 20, 150, 180))
+        seen = SimpleNamespace(
+            faces=lambda head: ([np.array([head.shape[1] / 2 - 30, 10, 60, 60] + [0] * 11)]
+                                if head[0, 0, 1] else []),
+            face_vector=lambda head, face: unit(int(head[0, 0, 1])))
+        self.assertIsNone(resolver.face_look(seen, small, p))
+        np.testing.assert_array_equal(resolver.face_look(seen, small, p, sharp), unit(4))
+        seen.faces = lambda head: [np.array([0, 10, 45, 45] + [0] * 11)]    # a neighbour
+        self.assertIsNone(resolver.face_look(seen, small, p, sharp))
+
+    def test_not_on_an_office_site(self):
+        config.SITE_TYPE = "office"
+        self.assertFalse(tags.enabled())
 
 
 if __name__ == "__main__":

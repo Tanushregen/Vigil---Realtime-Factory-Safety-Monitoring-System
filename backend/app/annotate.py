@@ -139,12 +139,18 @@ def _draw(img, boxes, highlight, wall_time: float) -> None:
     hl_id = highlight.get("track_id") if highlight else None
     skip = {hl_id} | {o["track_id"] for o in (highlight or {}).get("also") or []}
 
+    names = (highlight or {}).get("names")          # person numbers, when people are followed
+
+    def tag(track_id):
+        return f"#{track_id}" if names is None else names.get(track_id, "")
+
     for track_id, (x1, y1, x2, y2) in boxes.items():
         p1, p2 = (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h))
         if track_id in skip:
             continue                       # drawn last, on top
         cv2.rectangle(img, p1, p2, BLUE, thin)
-        _label(img, f"#{track_id}", p1[0], p1[1], BLUE)
+        if tag(track_id):
+            _label(img, tag(track_id), p1[0], p1[1], BLUE)
 
     if not highlight:
         return
@@ -163,7 +169,7 @@ def _draw(img, boxes, highlight, wall_time: float) -> None:
             x1, y1, x2, y2 = boxes[track_id]
             p1, p2 = (int(x1 * w), int(y1 * h)), (int(x2 * w), int(y2 * h))
             cv2.rectangle(img, p1, p2, color, thick)
-            _label(img, f"#{track_id} {text}", p1[0], p1[1], color)
+            _label(img, f"{tag(track_id)} {text}".strip(), p1[0], p1[1], color)
 
     if hl_id is None and highlight.get("box"):
         at = highlight.get("at")

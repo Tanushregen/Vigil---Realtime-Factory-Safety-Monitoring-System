@@ -9,6 +9,16 @@ GO2RTC_API = f"http://{GO2RTC_HOST}:1984"
 GO2RTC_RTSP = f"rtsp://{GO2RTC_HOST}:8554"
 
 
+def _check(response: httpx.Response, stream_name: str, wanted: bool) -> None:
+    """go2rtc makes the change and then answers 400 when it cannot also write it to its
+    config file (mounted read-only under Docker Compose): believe the stream list."""
+    if response.status_code == 400:
+        streams = httpx.get(f"{GO2RTC_API}/api/streams", timeout=10.0).json()
+        if (stream_name in streams) == wanted:
+            return
+    response.raise_for_status()
+
+
 def register_stream(stream_name: str, rtsp_url: str):
     """
     Register an RTSP camera stream with go2rtc.
@@ -23,7 +33,7 @@ def register_stream(stream_name: str, rtsp_url: str):
         timeout=10.0
     )
 
-    response.raise_for_status()
+    _check(response, stream_name, wanted=True)
 
     return True
 
@@ -41,6 +51,6 @@ def delete_stream(stream_name: str):
         timeout=10.0
     )
 
-    response.raise_for_status()
+    _check(response, stream_name, wanted=False)
 
     return True

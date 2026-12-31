@@ -9,7 +9,8 @@ NODE_VERSION=v22.12.0
 
 command -v nvidia-smi >/dev/null || { echo "No GPU on this machine" >&2; exit 1; }
 apt-get update -qq
-apt-get install -y -qq ffmpeg tmux curl xz-utils libgl1 libglib2.0-0 >/dev/null
+apt-get install -y -qq ffmpeg tmux curl xz-utils libgl1 libglib2.0-0 tzdata iproute2 procps \
+  python3-venv >/dev/null
 
 # files that came from Windows
 sed -i 's/\r$//' .env start.sh
@@ -36,6 +37,15 @@ if .venv/bin/pip show -q onnxruntime 2>/dev/null; then
 fi
 
 (cd frontend && npm install --no-audit --no-fund)
+
+# face and re-identification models (downloaded once, checked against pinned hashes)
+PYTHONPATH=backend .venv/bin/python - <<'PY' || echo "WARNING: face models not ready; the app will retry"
+import logging, sys
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+from app.identity.models import models
+models.load()
+sys.exit(0 if models.ready() else 1)
+PY
 
 # the test camera, if a video was packaged: the database knows it as "testcam"
 if [ -f test.mp4 ]; then

@@ -9,6 +9,7 @@ The slow path never blocks the fast loop, and a camera's rules, tracker,
 confirmation state and cooldowns are private to its worker.
 """
 import logging
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,8 @@ import cv2
 import numpy as np
 
 from app import frames, metrics
-from app import site
+from app import activity, site
+from app.identity import tags
 from app.detector import config, engine, judge, llm_client, objects, trail, verify
 from app.detector.confirm import Confirmed, Confirmer
 from app.detector.rules import Rule, resolve_rules
@@ -44,6 +46,18 @@ def _snapshot(people: list[Person]) -> list[Person]:
     return [replace(p, keypoints=p.keypoints.copy()) for p in people]
 
 
+def _renumber(text: str | None, numbers: dict, target: int | None) -> str | None:
+    """The model knows people by tracker number; alerts must use the person number."""
+    if not text or not tags.enabled():
+        return text
+    text = re.sub(r"(?:[Pp]erson |[Tt]rack )?#(\d+)",
+                  lambda m: (f"Person #{numbers[int(m[1])]}" if int(m[1]) in numbers
+                             else "a person"), text)
+    if target in numbers and f"Person #{numbers[target]}" not in text:
+        text = f"Person #{numbers[target]}: {text}"
+    return text
+
+
 class CameraWorker(threading.Thread):
     def __init__(self, camera_id: int):
         super().__init__(daemon=True, name=f"detector-cam{camera_id}")
@@ -58,6 +72,8 @@ class CameraWorker(threading.Thread):
         self._next_sample_at = time.time() + 60.0
         self._last_detections: list = []
         self._scene = SceneTracker(camera_id)
+        self._desks = activity.DeskMonitor(camera_id)
+        self._tags = tags.TagMonitor(camera_id)
         self._zones: list = []
         self._zones_at = 0.0
         self._lock = threading.Lock()          # guards the scan state below
@@ -94,7 +110,7 @@ class CameraWorker(threading.Thread):
                 rules = self._current_rules()
                 zones = self._current_zones()
                 self._heartbeat(rules)
-                if not rules and not zones and not config.FALL_DETECTION:
+                if not rules and not zones and not config.FALL_DETECTION and not tags.enabled():
                     self.stop_event.wait(1.0)       # nothing to check: skip the pose model
                     continue
 
@@ -115,6 +131,8 @@ class CameraWorker(threading.Thread):
                 for event in self._scene.update(last_ts, people, frame.shape[1],
                                                 frame.shape[0], zones):
                     self._raise_scene_alert(event, last_ts)
+                self._desks.submit(last_ts, frame, people, zones)
+                self._tags.submit(last_ts, frame, people)
                 if not self._pose_ready:
                     self._pose_ready = True
                     logger.info("[detector] cam%s: pose model loaded, tracking people",
@@ -136,6 +154,8 @@ class CameraWorker(threading.Thread):
                 logger.exception("[detector] cam%s: loop error", self.camera_id)
                 self.stop_event.wait(2.0)
         self._scene.close_all()
+        self._desks.close()
+        self._tags.close()
         trail.forget(self.camera_id)
         logger.info("[detector] cam%s: stopped", self.camera_id)
 
@@ -159,7 +179,8 @@ class CameraWorker(threading.Thread):
         if not rules and self._zones:
             rule_txt = "no rules, scene log for %d zone(s)" % len(self._zones)
         elif not rules:
-            rule_txt = "no enabled rules apply to this camera - idle"
+            rule_txt = ("no rules, following people" if tags.enabled()
+                        else "no enabled rules apply to this camera - idle")
         else:
             rule_txt = "%d rule(s) apply" % len(rules)
         st = self.status
@@ -465,9 +486,10 @@ class CameraWorker(threading.Thread):
                    "zone_id": e["zone_id"], "track_id": e["track_id"]},
             occurred_ts=frame_ts,
             scene_ref={"zone_id": e["zone_id"], "visit_id": e.get("visit_id")},
-            annotation={"track_id": e["track_id"], "label": e["label"], "box": None,
-                        "also": [], "at": frame_ts, "zone": e["polygon"],
-                        "zone_name": e["zone_name"], "style": "scene"},
+            annotation=self._with_numbers(
+                {"track_id": e["track_id"], "label": e["label"], "box": None, "also": [],
+                 "at": frame_ts, "zone": e["polygon"], "zone_name": e["zone_name"],
+                 "style": "scene"}),
         )
 
     def _raise_violation(self, c, frame: np.ndarray, people: list[Person],
@@ -483,29 +505,38 @@ class CameraWorker(threading.Thread):
         sample = dataset.save(
             frame, self.camera_id, c.rule.id, c.rule.objects,
             [d for d in self._last_detections if d.name in c.rule.objects])
+        numbers = tags.registry.numbers(self.camera_id) if tags.enabled() else {}
         record_violation_async(
             self.camera_id, c.rule.title,
             confidence=float(c.hit.confidence),
-            description=c.hit.explanation,
+            description=_renumber(c.hit.explanation, numbers, c.target_id),
             prompt_id=c.rule.id,
             extra={"source": "detector" if by_code else "claude_vlm",
                    "model": None if by_code else config.SCAN_MODEL,
                    "decided_by": c.hit.by, "sample_id": sample,
                    "score": c.hit.score if c.hit.score is not None else c.hit.confidence,
                    "rule_scope": c.rule.scope, "rule_text": c.rule.text,
-                   "track_id": c.target_id, "posture": posture, "box2d": c.hit.box,
+                   "track_id": c.target_id, "person": numbers.get(c.target_id),
+                   "posture": posture, "box2d": c.hit.box,
                    "verified_on_clip": verified},
             # the clip is centred on the frame the model judged, not on the
             # moment its (slow) answer came back
             occurred_ts=frame_ts,
-            annotation={"track_id": c.target_id,
-                        "label": f"{c.rule.title} {c.hit.confidence}%",
-                        "box": c.hit.box if c.target_id is None else None,
-                        "also": [{"track_id": h.target_id,
-                                  "label": f"{c.rule.title} {h.confidence}%"}
-                                 for h in others],
-                        "at": frame_ts},
+            annotation=self._with_numbers(
+                {"track_id": c.target_id,
+                 "label": f"{c.rule.title} {c.hit.confidence}%",
+                 "box": c.hit.box if c.target_id is None else None,
+                 "also": [{"track_id": h.target_id,
+                           "label": f"{c.rule.title} {h.confidence}%"} for h in others],
+                 "at": frame_ts}),
         )
+
+    def _with_numbers(self, annotation: dict) -> dict:
+        """Industrial sites: the clip is labelled with person numbers, not tracker ones."""
+        if tags.enabled():
+            annotation["names"] = {t: f"Person #{n}"
+                                   for t, n in tags.registry.numbers(self.camera_id).items()}
+        return annotation
 
     # ------------------------------------------------------------------ local fall alert
     def _check_falls(self, people: list[Person]):
@@ -522,5 +553,6 @@ class CameraWorker(threading.Thread):
                     self.camera_id, "fall_detected", confidence=90.0,
                     description="Person on the ground (pose keypoints)",
                     extra={"source": "pose", "track_id": p.track_id},
-                    annotation={"track_id": p.track_id, "label": "Fall detected",
-                                "box": None, "at": now})
+                    annotation=self._with_numbers(
+                        {"track_id": p.track_id, "label": "Fall detected", "box": None,
+                         "at": now}))

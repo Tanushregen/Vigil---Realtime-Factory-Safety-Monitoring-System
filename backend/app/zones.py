@@ -12,7 +12,7 @@ from app.db import CameraZone, SessionLocal
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("area", "gate", "exit")
+KINDS = ("area", "gate", "exit", "desk")
 
 
 @dataclass(frozen=True)

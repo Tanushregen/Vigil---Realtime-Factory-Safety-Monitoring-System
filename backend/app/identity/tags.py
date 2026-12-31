@@ -5,6 +5,7 @@ enough and otherwise by clothes and build. If nobody fits, the person gets the
 next number. What is kept (encrypted appearance numbers and a short clip per
 camera) is deleted once a person has not been seen for TAG_KEEP_HOURS.
 """
+import copy
 import io
 import logging
 import os
@@ -284,11 +285,21 @@ class Registry:
         look = body_look(self.engine, frame, p, people)
         if look is None:
             return
-        if tag.looks and tag.body(look) < SWAP and face is None:
+        own = tag.body(look) if tag.looks else 1.0
+        if face is None and (own < SWAP or self._looks_like_other(tag, look, track, present, own)):
             self._doubt(track)
         else:
             self.doubts.pop(track, None)
             tag.looks.append(look)
+
+    def _looks_like_other(self, tag, look, track, present, own: float) -> bool:
+        """The tracker moved on to someone already known: their clothes must not be
+        saved under this number."""
+        if own >= BODY_SAME:
+            return False
+        taken = self._taken(track, present)
+        return any(t.body(look) >= BODY_SAME for t in self.people.values()
+                   if t is not tag and t.no not in taken)
 
     def _doubt(self, track) -> None:
         self.doubts[track] = self.doubts.get(track, 0) + 1
@@ -324,9 +335,12 @@ class Registry:
                 scores.append((sum(tag.body(v) for v in pending.looks) / len(pending.looks),
                                tag.no))
             scores.sort(reverse=True)
-            if scores and scores[0][0] >= BODY_SAME and (
-                    len(scores) == 1 or scores[0][0] - scores[1][0] >= BODY_MARGIN):
-                match = self.people[scores[0][1]]
+            if scores and scores[0][0] >= BODY_SAME:
+                # when several numbers fit about equally, the earliest one is kept:
+                # another new number would only add one more that fits
+                match = self.people[min(no for score, no in scores
+                                        if score >= BODY_SAME
+                                        and scores[0][0] - score < BODY_MARGIN)]
 
         if match is None:
             match = self._create(pending, now)
@@ -453,7 +467,9 @@ class TagMonitor:
         self._busy = True
         self._last = ts
         sharp = hires.frame_for(self.camera_id, ts)        # never modified, so not copied
-        _pool.submit(self._run, ts, frame.copy(), list(people), sharp)
+        # the tracker moves these boxes on with every frame: keep the ones that match
+        # this picture, or someone else gets cut out of it
+        _pool.submit(self._run, ts, frame.copy(), [copy.copy(p) for p in people], sharp)
 
     def _collect(self, ts, frame, people) -> None:
         h, w = frame.shape[:2]

@@ -6,6 +6,7 @@ from the pose model, phones from the local object detector. Nothing goes to the
 cloud. A person is named only if an administrator enrolled them (app/identity);
 everyone else is "Unknown". Saved daily totals are per area, never per person.
 """
+import copy
 import logging
 import math
 import threading
@@ -104,7 +105,8 @@ class DeskMonitor:
             return
         self._busy = True
         sharp = hires.frame_for(self.camera_id, ts) if people else None
-        _pool.submit(self._run, ts, frame.copy(), list(people), desks, sharp)
+        # copies: the tracker moves the boxes on with every frame
+        _pool.submit(self._run, ts, frame.copy(), [copy.copy(p) for p in people], desks, sharp)
 
     def _run(self, ts, frame, people, desks, sharp) -> None:
         try:

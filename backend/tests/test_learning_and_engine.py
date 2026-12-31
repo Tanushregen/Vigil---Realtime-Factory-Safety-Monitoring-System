@@ -529,6 +529,12 @@ class PersonTagTest(TempData):
         found = self.settle((1, 3, 0), (2, 3, 0))
         self.assertEqual(sorted(found.values()), [1, 2])
 
+    def test_two_numbers_that_fit_equally_never_make_a_third(self):
+        self.settle((1, 3, 0), (2, 3, 0))
+        self.see()
+        self.assertEqual(self.settle((9, 3, 0), camera=2)[9], 1)
+        self.assertEqual(len(self.registry.people), 2)
+
     def test_a_face_joins_two_numbers_and_the_first_one_stays(self):
         self.settle((1, 3, 2))
         self.settle((2, 4, 0), camera=2)                    # other clothes, face unseen

@@ -1,0 +1,8 @@
+api:
+  listen: ""
+rtsp:
+  listen: ":8556"
+webrtc:
+  listen: ""
+streams:
+  test: exec:ffmpeg -hide_banner -loglevel error -re -stream_loop -1 -i /media/test.mp4 -an -c:v libx264 -preset veryfast -tune zerolatency -g 30 -pix_fmt yuv420p -rtsp_transport tcp -f rtsp {output}

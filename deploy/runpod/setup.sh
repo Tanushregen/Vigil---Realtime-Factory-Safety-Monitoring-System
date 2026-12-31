@@ -26,6 +26,11 @@ export PATH="$ROOT/.node/bin:$PATH"
 python3 -c "import torch; assert torch.cuda.is_available()" \
   || { echo "Use a RunPod PyTorch template: this image has no working GPU PyTorch" >&2; exit 1; }
 [ -x .venv/bin/python ] || python3 -m venv --system-site-packages .venv
+# some images (Vast.ai) keep PyTorch in their own virtualenv, which --system-site-packages
+# does not see: point ours at it rather than downloading PyTorch again
+TORCH_DIR="$(python3 -c 'import os, torch; print(os.path.dirname(os.path.dirname(torch.__file__)))')"
+.venv/bin/python -c 'import torch' 2>/dev/null || echo "$TORCH_DIR" \
+  > "$(.venv/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/_template_torch.pth"
 CUDA_MAJOR="$(python3 -c 'import torch; print(torch.version.cuda.split(".")[0])')"
 if [ "$CUDA_MAJOR" -ge 13 ]; then ORT='onnxruntime-gpu>=1.27'; else ORT='onnxruntime-gpu==1.26.0'; fi
 grep -vxE 'onnxruntime\r?' backend/requirements.txt > /tmp/requirements.txt

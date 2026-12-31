@@ -1,0 +1,9 @@
+# Only when a test video was packaged: it plays as the camera rtsp://testcam:8556/test
+services:
+  testcam:
+    image: alexxit/go2rtc:latest
+    container_name: vigil-testcam
+    restart: unless-stopped
+    volumes:
+      - ./deploy/akamai/testcam.yaml:/config/go2rtc.yaml:ro
+      - ./test.mp4:/media/test.mp4:ro

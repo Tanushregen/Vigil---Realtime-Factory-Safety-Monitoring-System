@@ -1,0 +1,14 @@
+# Added on top of docker-compose.yml on a GPU server. Paths are from the project folder.
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.gpu
+    image: vigil-backend-gpu
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

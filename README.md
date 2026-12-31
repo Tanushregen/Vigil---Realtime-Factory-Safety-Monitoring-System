@@ -325,6 +325,10 @@ To serve over HTTPS (needed for WhatsApp receipts), put a reverse proxy such as 
 
 A RunPod pod cannot run Docker. Package the app on your PC and run one script on the pod, which installs everything and starts it: see [deploy/runpod/README.md](deploy/runpod/README.md).
 
+### Run on an Akamai GPU server
+
+An Akamai (Linode) GPU server runs the app with Docker Compose on the GPU: see [deploy/akamai/README.md](deploy/akamai/README.md).
+
 ## Authentication
 
 Every API route requires a signed-in user, except `/`, `/health`, the sign-in endpoints under `/api/auth`, and `/api/whatsapp/webhook` (protected by Meta's verify token and request signature). There is no public registration: administrators create accounts under **Users**.

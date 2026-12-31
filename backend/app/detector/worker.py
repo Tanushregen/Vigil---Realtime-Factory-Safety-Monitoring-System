@@ -27,7 +27,7 @@ from app.detector.rules import Rule, resolve_rules
 from app.detector.scene import SceneTracker
 from app.rule_compiler import normalize_name
 from app.zones import feet_point, load_zones
-from app.learning import dataset, thresholds
+from app.learning import dataset, safety, shadow, thresholds
 from app.detector.tracking import CameraTracker, Person
 
 logger = logging.getLogger(__name__)
@@ -70,6 +70,8 @@ class CameraWorker(threading.Thread):
         self._next_code_at = 0.0
         self._next_sweep_at = 0.0
         self._next_sample_at = time.time() + 60.0
+        self._next_safety_at = time.time() + 10.0
+        self._sampled_tracks: set[int] = set()
         self._last_detections: list = []
         self._scene = SceneTracker(camera_id)
         self._desks = activity.DeskMonitor(camera_id)
@@ -146,6 +148,8 @@ class CameraWorker(threading.Thread):
                 if code_rules:
                     self._check_code(frame, people, code_rules, last_ts, zones)
                 self._maybe_sample(frame, rules)
+                self._maybe_safety_sample(frame, people)
+                shadow.observe(self.camera_id, frame, people)
                 sweep = (code_rules if config.SWEEP_SECONDS > 0
                          and time.time() >= self._next_sweep_at else [])
                 if model_rules or sweep or site.scan_needed_for(zones):
@@ -272,6 +276,20 @@ class CameraWorker(threading.Thread):
         named = {o for r in rules for o in r.objects}
         dataset.save(frame, self.camera_id, None, named,
                      [d for d in self._last_detections if d.name in named], "background")
+
+    def _maybe_safety_sample(self, frame: np.ndarray, people: list[Person]):
+        """Industrial sites: a frame whenever someone new is detected, to learn from.
+        With nobody new, only now and then: the same scene teaches nothing twice."""
+        if (not people or not config.SAFETY_SAMPLE_SECONDS or time.time() < self._next_safety_at
+                or site.site_type() != "industrial"):
+            return
+        here = {p.track_id for p in people}
+        if (here <= self._sampled_tracks
+                and time.time() < self._next_safety_at + 15 * config.SAFETY_SAMPLE_SECONDS):
+            return
+        self._sampled_tracks = here
+        self._next_safety_at = time.time() + config.SAFETY_SAMPLE_SECONDS
+        dataset.save(frame, self.camera_id, None, safety.ITEMS, (), "safety")
 
     # ------------------------------------------------------------------ gate
     def _maybe_scan(self, frame: np.ndarray, people: list[Person], rules: list[Rule],

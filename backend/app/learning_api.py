@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from app.db import Camera, SafetyPrompt, Violation, get_db
 from app.detector import config
-from app.learning import dataset, registry, thresholds, train
+from app.learning import autolabel, dataset, registry, safety, shadow, thresholds, train
 from app.rule_compiler import normalize_name
 
 router = APIRouter(prefix="/api/learning", tags=["learning"])
@@ -41,14 +41,52 @@ def _missing():
     return HTTPException(status_code=404, detail="Sample not found")
 
 
+def _state_of(row: dict) -> str:
+    """labelled (by a person), claude (finished by Claude, open to correction) or unlabelled."""
+    if row.get("labels") is not None:
+        return "labelled"
+    auto = row.get("auto")
+    wanted = {safety.canonical(o) for o in row.get("objects") or []}
+    if auto and wanted <= set(auto["objects"]) and not dataset.is_audit(row["id"]):
+        return "claude"
+    return "unlabelled"
+
+
+@router.post("/autolabel")
+def autolabel_start():
+    return autolabel.start()
+
+
+@router.post("/candidates/{name}/approve")
+def approve_model(name: str, force: bool = False):
+    found = registry.candidates().get(name)
+    if not found:
+        raise HTTPException(status_code=404, detail="No new model for this item")
+    seen = shadow.stats().get(name) or {}
+    frames = seen.get("frames", 0) if seen.get("model") == found["model"] else 0
+    if frames < config.SHADOW_FRAMES and not force:
+        raise HTTPException(status_code=409, detail=f"Tried on {frames} of {config.SHADOW_FRAMES} "
+                                                    "live frames so far")
+    return {"model": registry.approve(name)}
+
+
+@router.post("/candidates/{name}/reject")
+def reject_model(name: str):
+    try:
+        registry.reject(name)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="No new model for this item")
+    return {"message": "Removed"}
+
+
 @router.get("/samples")
 def list_samples(state: str = "unlabelled", limit: int = 30, db: Session = Depends(get_db)):
     reviews = dict(db.query(Violation.sample_id, Violation.review)
                    .filter(Violation.sample_id.isnot(None)).all())
     rows = dataset.all_samples()
-    want_labelled = state == "labelled"
-    rows = [dict(r, review=reviews.get(r["id"])) for r in rows
-            if (r.get("labels") is not None) == want_labelled]
+    rows = [dict(r, review=reviews.get(r["id"]),
+                 blind=train.is_test(r["id"]) or (bool(r.get("auto")) and dataset.is_audit(r["id"])))
+            for r in rows if _state_of(r) == state]
     # false alerts teach the most, then frames nobody has judged
     rows.sort(key=lambda r: 0 if r["review"] == "false" else 1)
     cameras = dict(db.query(Camera.id, Camera.name).all())
@@ -88,6 +126,9 @@ def status(db: Session = Depends(get_db)):
     rows = dataset.all_samples()
     models = registry.load()
     names = sorted({o for r in rows for o in r.get("objects") or []} | set(models))
+    checks, trusted = dataset.agreement(), dataset.trusted()
+    waiting, seen = registry.candidates(), shadow.stats()
+    names = sorted({safety.canonical(n) for n in names} | set(safety.ITEMS))
     objects = []
     for name in names:
         found = train.examples(rows, name)
@@ -97,7 +138,10 @@ def status(db: Session = Depends(get_db)):
         objects.append({"object": name, "labelled": len(found),
                         "train": len(with_it) - test, "test": test,
                         "need_train": config.MIN_TRAIN, "need_test": config.MIN_TEST,
-                        "model": entry.get("active"), "score": entry.get("score")})
+                        "model": entry.get("active"), "score": entry.get("score"),
+                        "agreed": checks.get(name, (0, 0))[0], "checks": checks.get(name, (0, 0))[1],
+                        "trusted": name in trusted,
+                        "candidate": _candidate(name, waiting, seen)})
 
     tuned = []
     cameras = dict(db.query(Camera.id, Camera.name).all())
@@ -116,7 +160,19 @@ def status(db: Session = Depends(get_db)):
                       "reviews": len(reviews), "false": sum(1 for _, real in reviews if not real),
                       "missed": misses, "default": default, "threshold": current,
                       "needed": config.BANDIT_MIN_REVIEWS})
-    return {"objects": objects, "thresholds": tuned}
+    return {"objects": objects, "thresholds": tuned, "labelling": autolabel.progress(),
+            "need_checks": config.MIN_AUDITS, "need_shadow": config.SHADOW_FRAMES}
+
+
+def _candidate(name: str, waiting: dict, seen: dict) -> dict | None:
+    found = waiting.get(name)
+    if not found:
+        return None
+    row = seen.get(name) or {}
+    if row.get("model") != found["model"]:
+        row = {}
+    return {"score": found["score"], "beat": found["beat"],
+            **{k: row.get(k, 0) for k in ("frames", "same", "more", "fewer")}}
 
 
 class _RuleRef:

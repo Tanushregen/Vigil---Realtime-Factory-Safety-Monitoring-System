@@ -5,6 +5,7 @@
 No camera, model download or API call. The database is a temporary file.
 """
 import json
+import shutil
 import tempfile
 import time
 import unittest
@@ -21,7 +22,7 @@ from app import activity, db, rule_compiler, settings_store, site
 from app.detector import config, engine, judge, rules, worker
 from app.detector.engine import Detection
 from app.identity import resolver, store, tags
-from app.learning import dataset, registry, thresholds, train
+from app.learning import auto, autolabel, dataset, registry, safety, thresholds, train
 from app.zones import Zone
 
 FRAME = np.zeros((1000, 1000, 3), np.uint8)
@@ -484,6 +485,102 @@ class EnrolmentTest(unittest.TestCase):
         store.remove_member(self.session, member)
         self.assertEqual(store.gallery(), {})
         self.assertEqual(self.session.query(db.StaffFace).count(), 0)
+
+
+class SafetyLabelTest(TempData):
+    """Claude labels safety equipment; people hold it to account."""
+
+    PERSON = (100, 50, 200, 350)
+    HELMET = (120, 50, 180, 90)
+
+    def sample(self, test=False, audit=False):
+        while True:
+            sid = dataset.save(np.zeros((400, 400, 3), np.uint8), 1, None, safety.ITEMS)
+            if train.is_test(sid) == test and dataset.is_audit(sid) == audit:
+                return sid
+            dataset.delete(sid)
+
+    def reply(self, candidate="yes", **person):
+        worn = {name: "not_worn" for name in safety.ITEMS}
+        worn.update(person)
+        return {"candidates": {"C1": candidate}, "people": {"P1": worn}}
+
+    def judged(self, reply, found=None):
+        found = [("safety_helmet", self.HELMET)] if found is None else found
+        accepted, complete = autolabel.judge_answers(reply, [self.PERSON], found)
+        return accepted, set(safety.ITEMS) - set(complete)
+
+    def test_only_clear_and_fully_boxed_items_are_finished(self):
+        accepted, open_ = self.judged(self.reply(safety_helmet="worn"))
+        self.assertEqual((len(accepted), open_), (1, set()))
+        self.assertEqual(self.judged(self.reply("unsure"))[1], {"safety_helmet"})
+        # worn but the detector never proposed it: not "nothing there"
+        self.assertEqual(self.judged(self.reply(safety_vest="worn"))[1], {"safety_vest"})
+        one_glove = [("safety_gloves", (110, 200, 130, 220))]
+        self.assertEqual(self.judged(self.reply(safety_gloves="worn"), one_glove)[1],
+                         {"safety_gloves"})
+        self.assertEqual(self.judged({})[1], set(safety.ITEMS))         # no answer: unsure
+
+    def test_test_frames_are_never_sent_and_the_daily_limit_holds(self):
+        self.sample(test=True)
+        ids = {self.sample() for _ in range(3)}
+        self.assertEqual(set(autolabel.waiting()), ids)
+        with mock.patch.object(config, "LABELS_PER_DAY", 2), \
+                mock.patch.object(autolabel, "propose", return_value=([self.PERSON], [])), \
+                mock.patch.object(autolabel, "_ask", return_value=self.reply()) as ask:
+            autolabel.run(autolabel.waiting())
+        self.assertEqual((ask.call_count, autolabel.used_today()), (2, 2))
+
+    def test_claudes_labels_train_only_after_blind_checks_agree(self):
+        box = [{"object": "safety_helmet", "box": [0.3, 0.1, 0.45, 0.2]}]
+        other = self.sample()
+        dataset.set_auto(other, box, ["safety_helmet"])
+        self.assertEqual(train.examples(dataset.all_samples(), "helmet"), [])
+        with mock.patch.object(config, "MIN_AUDITS", 2):
+            for _ in range(2):
+                sid = self.sample(audit=True)
+                dataset.set_auto(sid, box, ["safety_helmet"])
+                dataset.set_labels(sid, box, ["safety_helmet"])
+            self.assertEqual(dataset.trusted(), {"safety_helmet"})
+            self.assertIn(other, dict(train.examples(dataset.all_samples(), "helmet")))
+            sid = self.sample(audit=True)
+            dataset.set_auto(sid, box, ["safety_helmet"])
+            dataset.set_labels(sid, [], ["safety_helmet"])      # the person saw no helmet
+            self.assertEqual(dataset.trusted(), set())
+
+    def test_training_starts_only_on_enough_new_labels(self):
+        def labelled(test):
+            sid = self.sample(test=test)
+            dataset.set_labels(sid, [{"object": "safety_vest", "box": [0.1, 0.1, 0.5, 0.5]}],
+                               ["safety_vest"])
+        with mock.patch.object(config, "MIN_TRAIN", 2), mock.patch.object(config, "MIN_TEST", 1), \
+                mock.patch.object(config, "RETRAIN_EVERY", 2), \
+                mock.patch.object(registry, "candidates", return_value={}):
+            labelled(False)
+            labelled(False)
+            self.assertIsNone(auto.due())                       # no test frame yet
+            labelled(True)
+            self.assertEqual(auto.due(), ("safety_vest", 2))
+            auto._state_path().write_text('{"safety_vest": 2}', encoding="utf-8")
+            labelled(False)
+            self.assertIsNone(auto.due())                       # only one new frame
+            labelled(False)
+            self.assertEqual(auto.due(), ("safety_vest", 4))
+
+    def test_a_new_model_waits_for_approval(self):
+        self.assertTrue(train.passes((0.5, 0.6, 3), (0.6, 0.6, 3)))
+        self.assertFalse(train.passes((0.5, 0.6, 3), (0.9, 0.5, 0)))       # finds fewer
+        self.assertFalse(train.passes((0.5, 0.6, 3), (0.9, 0.9, 4)))       # imagines more
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        with mock.patch.object(registry, "MODELS_DIR", folder), \
+                mock.patch.object(registry, "PATH", folder / "registry.json"):
+            (folder / "new.onnx").write_bytes(b"x")
+            registry.set_candidate("safety_helmet", folder / "new.onnx", 0.8, 0.5)
+            self.assertIsNone(registry.active("safety_helmet"))
+            registry.approve("safety_helmet")
+            self.assertEqual(registry.active("safety_helmet").name, "new.onnx")
+            self.assertEqual(registry.candidates(), {})
 
 
 class PersonTagTest(TempData):

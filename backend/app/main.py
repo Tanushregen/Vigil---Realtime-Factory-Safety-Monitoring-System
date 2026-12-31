@@ -13,6 +13,7 @@ from app.db import init_db, get_db, DVR, Camera, SessionLocal, CameraGroup, Came
 from app.crypto import encrypt_password, decrypt_password
 from app.rtsp import build_urls, validate_rtsp_stream
 from app.schemas import CameraGroupUpdate, DVRCreate,CameraUpdate, CameraManualCreate, CameraRTSPUpdate, SafetyPromptCreate, SafetyPromptEnabledUpdate, CameraGroupCreate, CameraGroupUpdate, SafetyPromptCreate, SafetyPromptUpdate, SafetyPromptEnabledUpdate
+from app.learning import auto as learning_auto
 from app.go2rtc import register_stream, delete_stream, GO2RTC_API
 from app.frames import capture_threads, stop_events
 from app.recorder import start_recordings, stop_recording, stop_all_recordings, restart_recording
@@ -216,12 +217,14 @@ async def startup():
     retention.start_scheduler()
     start_clip_buffers()
     start_detectors()
+    learning_auto.start()
     notify.start_report_scheduler()
     health_task = asyncio.create_task(check_camera_health())
     recovery_task = asyncio.create_task(monitor_go2rtc())
     
 @app.on_event("shutdown")
 async def shutdown():
+    learning_auto.stop()
     # Cancel background asyncio tasks
     for task in (health_task, recovery_task):
         if task:

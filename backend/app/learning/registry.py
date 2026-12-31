@@ -50,6 +50,40 @@ def promote(name: str, model: Path, score: float, beaten: float) -> None:
     _save(data)
 
 
+def set_candidate(name: str, model: Path, score: float, beaten: float) -> None:
+    """A model that passed the test but that nobody has approved yet."""
+    data = load()
+    entry = data.get(name) or {"active": None, "history": []}
+    entry["candidate"] = {"model": model.relative_to(MODELS_DIR).as_posix(),
+                          "score": round(score, 4), "beat": round(beaten, 4)}
+    data[name] = entry
+    _save(data)
+
+
+def candidates() -> dict[str, dict]:
+    return {name: e["candidate"] for name, e in load().items()
+            if e.get("candidate") and (MODELS_DIR / e["candidate"]["model"]).exists()}
+
+
+def approve(name: str) -> str:
+    found = candidates().get(name)
+    if not found:
+        raise KeyError(name)
+    promote(name, MODELS_DIR / found["model"], found["score"], found["beat"])
+    reject(name, keep_file=True)
+    return found["model"]
+
+
+def reject(name: str, keep_file: bool = False) -> None:
+    data = load()
+    found = (data.get(name) or {}).pop("candidate", None)
+    if not found:
+        raise KeyError(name)
+    if not keep_file:
+        (MODELS_DIR / found["model"]).unlink(missing_ok=True)
+    _save(data)
+
+
 def rollback(name: str) -> str | None:
     """Go back to the model before this one. With none before it, the object is
     detected by the general models again. Returns what is now in use."""

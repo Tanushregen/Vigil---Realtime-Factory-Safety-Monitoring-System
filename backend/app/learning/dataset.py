@@ -7,6 +7,7 @@ Kept on this machine only. A frame is saved when an alert is raised for a rule
 that names an object, and now and then without an alert, so that what was missed
 can be labelled too. Boxes are fractions of the picture: [x1, y1, x2, y2].
 """
+import hashlib
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ from pathlib import Path
 import cv2
 
 from app.detector import config
+from app.learning import safety
 
 logger = logging.getLogger(__name__)
 
@@ -55,8 +57,9 @@ def save(frame, camera_id: int, rule_id: int | None, objects, detections=(),
                 return None
             _write(meta, {
                 "id": sample_id, "camera_id": camera_id, "rule_id": rule_id,
-                "created": time.time(), "reason": reason, "objects": sorted(objects),
-                "proposed": [{"object": d.name, "score": round(d.score, 3),
+                "created": time.time(), "reason": reason,
+                "objects": sorted({safety.canonical(o) for o in objects}),
+                "proposed": [{"object": safety.canonical(d.name), "score": round(d.score, 3),
                               "box": [d.box[0] / width, d.box[1] / height,
                                       d.box[2] / width, d.box[3] / height]}
                              for d in detections],
@@ -71,6 +74,8 @@ def save(frame, camera_id: int, rule_id: int | None, objects, detections=(),
 def _trim() -> None:
     """Stay under MAX_SAMPLES by dropping the oldest frames nobody has labelled."""
     metas = sorted(SAMPLES.glob("*.json"), key=lambda p: p.stat().st_mtime)
+    # frames Claude has labelled are worth more than ones nobody has looked at
+    metas.sort(key=lambda p: (_read(p) or {}).get("auto") is not None)
     excess = len(metas) - config.MAX_SAMPLES + 1
     for meta in metas:
         if excess <= 0:
@@ -115,11 +120,68 @@ def set_labels(sample_id: str, labels: list[dict] | None, objects) -> dict:
     box for one of them counts as an example without it."""
     with _lock:
         data = get(sample_id)
+        if data.get("auto") and "audit" not in data and is_audit(sample_id) and labels is not None:
+            data["audit"] = _compare(data["auto"], labels)
         data["labels"] = labels
         data["objects"] = sorted(set(data.get("objects") or []) | set(objects)
                                  | {b["object"] for b in labels or []})
         _write(_paths(sample_id)[1], data)
     return data
+
+
+def is_audit(sample_id: str) -> bool:
+    """One Claude-labelled frame in five is also labelled blind by a person."""
+    return int(hashlib.sha1(f"audit{sample_id}".encode()).hexdigest(), 16) % 5 == 0
+
+
+def set_auto(sample_id: str, labels: list[dict], objects) -> None:
+    """Claude's suggestion. Kept apart from "labels", which only a person writes."""
+    with _lock:
+        data = get(sample_id)
+        data["auto"] = {"labels": labels, "objects": sorted(objects)}
+        _write(_paths(sample_id)[1], data)
+
+
+def _overlap(a, b) -> float:
+    w = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    h = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - w * h
+    return w * h / union if union > 0 else 0.0
+
+
+def _compare(auto: dict, labels: list[dict]) -> dict:
+    """{item: did Claude and the person box the same things}, where either saw any."""
+    out = {}
+    for name in auto["objects"]:
+        mine = [b["box"] for b in auto["labels"] if b["object"] == name]
+        theirs = [b["box"] for b in labels if safety.canonical(b["object"]) == name]
+        if not mine and not theirs:
+            continue
+        same = len(mine) == len(theirs)
+        for box in theirs if same else []:
+            match = max(mine, key=lambda m: _overlap(m, box))
+            same = same and _overlap(match, box) >= 0.5
+            if same:
+                mine.remove(match)
+        out[name] = same
+    return out
+
+
+def agreement() -> dict[str, tuple[int, int]]:
+    """{item: (blind checks that agreed, blind checks)}"""
+    out: dict[str, list] = {}
+    for row in all_samples():
+        for name, same in (row.get("audit") or {}).items():
+            tally = out.setdefault(name, [0, 0])
+            tally[0] += bool(same)
+            tally[1] += 1
+    return {n: (a, b) for n, (a, b) in out.items()}
+
+
+def trusted() -> set[str]:
+    """Items whose Claude labels people have checked often enough to train on."""
+    return {n for n, (agreed, checks) in agreement().items()
+            if checks >= config.MIN_AUDITS and agreed / checks >= config.MIN_AGREEMENT}
 
 
 def delete(sample_id: str) -> None:

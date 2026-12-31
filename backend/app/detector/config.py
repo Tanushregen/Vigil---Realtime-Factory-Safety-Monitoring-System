@@ -78,6 +78,16 @@ MAX_SAMPLES = _int("LEARNING_MAX_SAMPLES", 2000)
 SAMPLE_SECONDS = _float("LEARNING_SAMPLE_SECONDS", 3600.0)  # a frame without an alert (0 = none)
 MIN_TRAIN = _int("LEARNING_MIN_TRAIN", 30)                 # labelled examples to train on
 MIN_TEST = _int("LEARNING_MIN_TEST", 8)                    # ... and to test on
+# industrial sites: keep a frame when someone new appears, at most this often (0 = off)
+SAFETY_SAMPLE_SECONDS = _float("LEARNING_SAFETY_SECONDS", 20.0)
+AUTO_LABEL = _str("LEARNING_AUTO_LABEL", "1") in ("1", "true", "yes")  # label without being asked
+AUTO_TRAIN = _str("LEARNING_AUTO_TRAIN", "1") in ("1", "true", "yes")  # needs a GPU
+RETRAIN_EVERY = _int("LEARNING_RETRAIN_EVERY", 20)         # new labelled frames before retraining
+LABELS_PER_DAY = _int("LEARNING_LABELS_PER_DAY", 100)      # frames Claude may label in a day
+MIN_AUDITS = _int("LEARNING_MIN_AUDITS", 10)               # blind checks before its labels train
+MIN_AGREEMENT = _float("LEARNING_MIN_AGREEMENT", 0.9)      # ... and this share must agree
+SHADOW_SECONDS = _float("LEARNING_SHADOW_SECONDS", 5.0)    # a new model is tried this often
+SHADOW_FRAMES = _int("LEARNING_SHADOW_FRAMES", 100)        # ... on this many before approval
 
 # --- Optional: SAM 2.1 cuts each person out before the cloud model sees the crop ---
 # Off by default. Weights download to backend/models/ on first use.

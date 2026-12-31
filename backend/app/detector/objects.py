@@ -21,7 +21,7 @@ import numpy as np
 
 from app.detector import config
 from app.detector.engine import Detection, phrase
-from app.learning import registry
+from app.learning import registry, safety
 
 logger = logging.getLogger(__name__)
 
@@ -53,10 +53,11 @@ class _Loaded:
         self.trusted = trusted
         self.lock = threading.Lock()
 
-    def detect(self, frame: np.ndarray) -> list[Detection]:
+    def detect(self, frame: np.ndarray, conf: float | None = None) -> list[Detection]:
         with self.lock:
             result = self.model.predict(frame, imgsz=config.OBJECT_IMGSZ,
-                                        conf=config.OBJECT_CONF, verbose=False)[0]
+                                        conf=conf or config.OBJECT_CONF,
+                                        verbose=False)[0]
         if result.boxes is None:
             return []
         out = []
@@ -83,7 +84,7 @@ class ObjectDetectors:
         keys: list[tuple] = []
         coco, open_vocab = [], []
         for name in sorted(names):
-            trained = registry.active(name)
+            trained = registry.active(safety.canonical(name))
             if trained is not None:
                 keys.append(("trained", name, str(trained)))
             elif coco_name(name):
@@ -145,7 +146,7 @@ class ObjectDetectors:
         kind = key[0]
         if kind == "trained":
             # a trained model has one class, named after the object
-            return _Loaded(Path(key[2]), {key[1]: key[1]}, trusted=True)
+            return _Loaded(Path(key[2]), {safety.canonical(key[1]): key[1]}, trusted=True)
 
         if kind == "coco":
             path = ONNX_DIR / f"{Path(config.COCO_MODEL).stem}-{config.OBJECT_IMGSZ}.onnx"

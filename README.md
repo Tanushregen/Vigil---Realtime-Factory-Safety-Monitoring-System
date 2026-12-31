@@ -138,16 +138,21 @@ WhatsApp alerts use the WhatsApp Cloud API, a Meta service but not an AI model.
 
 1. **Reviews.** Mark alerts real or false, and report missed events.
 2. **Thresholds.** After 10 verdicts on a rule, the score an alert needs is chosen for that camera and rule by Thompson sampling. A verdict you change or clear is taken into account.
-3. **Labelling.** Frames behind alerts, and one an hour without, are kept in `backend/data/`. Correct the boxes on the **Training** page.
-4. **Training and gate.** With 30 frames to train on and 8 to test on:
+3. **Collecting.** Frames behind alerts are kept in `backend/data/`. On industrial sites a frame is also kept when someone new appears, to learn safety equipment from: helmet, vest, gloves, goggles, face mask, ear protection, boots and harness.
+4. **Labelling by Claude, in the background.** A local detector proposes boxes and Claude answers yes, no or unsure for each cut-out, within a daily limit (`LEARNING_LABELS_PER_DAY`, 100). Switch it off under Settings (`LEARNING_AUTO_LABEL=0`).
+5. **Your part**, on the **Training** page:
+   - label what Claude was unsure of or missed;
+   - label the test frames (one in five), which Claude never sees;
+   - check one in five of Claude's frames blind. Its labels for an item train the model only after 10 such checks agree at least 90% of the time.
+6. **Training.** With 30 frames to train on and 8 to test on, a server with a GPU trains by itself. It can also be run by hand:
 
    ```bash
    cd backend
-   python -m app.learning.train --object safety_helmet             # in Docker: docker compose exec -w /app/backend backend python -m app.learning.train --object safety_helmet
+   python -m app.learning.train --all                              # in Docker: docker compose exec -w /app/backend backend python -m app.learning.train --all
    python -m app.learning.train --object safety_helmet --rollback
    ```
 
-   The new model replaces the one in use only if it scores higher on the test frames. Restart the backend afterwards. Training on a CPU is slow.
+7. **Gate, silent trial, approval.** A new model must score higher on the test frames, find no fewer items and draw no more false boxes. It then runs beside the current one without raising alerts. After 100 live frames you choose **Use it** or **Discard**.
 
 This does not retrain Claude. A trained model helps rules that code decides; absence rules such as a missing helmet are still judged by Claude.
 
@@ -183,7 +188,7 @@ This does not retrain Claude. A trained model helps rules that code decides; abs
 
 - **Industrial sites name nobody**, but do keep temporary face and appearance data to number people across cameras. See [Following people on an industrial site](#following-people-on-an-industrial-site).
 - **Only what is needed is kept.** Alert clips and their details are stored. Continuous recording of full footage is optional: switch it off under Settings, Storage, and only alert clips and their details are stored.
-- **Training frames.** Pictures kept for labelling contain people. They stay on this server; turn them off with `LEARNING_SAMPLES=0`. Deleting a camera deletes its frames.
+- **Training frames.** Pictures kept for labelling contain people. They stay on this server, and cut-outs of people and items from them are sent to Claude for labelling; turn them off with `LEARNING_SAMPLES=0`. Deleting a camera deletes its frames.
 - **Retention.** Set how many days alert clips and recordings are kept; older ones are deleted for good.
 - **Frames leave the server for the model.** VIGIL sends frames and crops of people to Anthropic's API when a rule needs judgement. Factories that need this on-premises should plan for that.
 - **Secrets stay out of the app.** Keys are only reported as set or not set, WhatsApp numbers are masked, and no password is ever returned by the API.

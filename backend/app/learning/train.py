@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from app.detector import config
-from app.learning import dataset, registry
+from app.learning import dataset, registry, safety
 
 MARGIN = 0.01                       # the new model must be better by at least this
 WORK = dataset.SAMPLES.parent / "training"
@@ -26,11 +26,23 @@ def is_test(sample_id: str) -> bool:
 
 
 def examples(rows: list[dict], name: str) -> list[tuple[str, list]]:
-    """[(sample id, boxes of this object)] for frames a person looked at for it.
-    A frame with no box is an example of the object not being there."""
-    return [(r["id"], [b["box"] for b in r["labels"] if b["object"] == name])
-            for r in rows
-            if r.get("labels") is not None and name in (r.get("objects") or [])]
+    """[(sample id, boxes of this object)]. A frame with no box is an example of
+    the object not being there. People's labels come first; Claude's are used for
+    training only, and only for items its blind checks have earned that for."""
+    name = safety.canonical(name)
+    trusted = name in dataset.trusted()
+    out = []
+    for r in rows:
+        if r.get("labels") is not None:
+            labels, objects = r["labels"], r.get("objects") or []
+        elif trusted and r.get("auto") and not is_test(r["id"]):
+            labels, objects = r["auto"]["labels"], r["auto"]["objects"]
+        else:
+            continue
+        if name in {safety.canonical(o) for o in objects}:
+            out.append((r["id"], [b["box"] for b in labels
+                                  if safety.canonical(b["object"]) == name]))
+    return out
 
 
 def iou(a, b) -> float:
@@ -73,7 +85,8 @@ def ap50(predictions: list[list[tuple[float, list]]], truths: list[list]) -> flo
     return area
 
 
-def score(model_path: Path, class_name: str, test: list[tuple[str, list]]) -> float:
+def predict(model_path: Path, class_name: str, test: list) -> tuple[list, list]:
+    """-> (predictions, truths) per test frame, boxes as fractions."""
     from ultralytics import YOLO
     task = "segment" if "seg" in model_path.name else "detect"
     model = YOLO(str(model_path), task=task)
@@ -90,7 +103,30 @@ def score(model_path: Path, class_name: str, test: list[tuple[str, list]]) -> fl
                     preds.append((float(conf), [float(v) for v in box]))
         predictions.append(preds)
         truths.append(boxes)
-    return ap50(predictions, truths)
+    return predictions, truths
+
+
+def at_alert_score(predictions: list, truths: list) -> tuple[float, int]:
+    """(share of real items found, boxes where there is nothing) at the score an alert uses."""
+    found = false = 0
+    for preds, boxes in zip(predictions, truths):
+        left = list(boxes)
+        for _, box in sorted((p for p in preds if p[0] >= config.CODE_MIN_SCORE),
+                             key=lambda p: -p[0]):
+            match = next((t for t in left if iou(box, t) >= 0.5), None)
+            if match is None:
+                false += 1
+            else:
+                left.remove(match)
+                found += 1
+    total = sum(len(t) for t in truths)
+    return (found / total if total else 0.0), false
+
+
+def passes(old: tuple[float, float, int], new: tuple[float, float, int]) -> bool:
+    """(AP50, recall, false boxes). Better overall, and worse in neither way: a missed
+    helmet is a false alarm, an imagined one is a missed violation."""
+    return new[0] >= old[0] + MARGIN and new[1] >= old[1] and new[2] <= old[2]
 
 
 def current_model(name: str) -> tuple[Path, str]:
@@ -125,6 +161,7 @@ def write_dataset(name: str, train: list, test: list) -> Path:
 
 
 def run(name: str, epochs: int) -> bool:
+    name = safety.canonical(name)
     rows = examples(dataset.all_samples(), name)
     train = [r for r in rows if not is_test(r[0])]
     test = [r for r in rows if is_test(r[0])]
@@ -149,24 +186,34 @@ def run(name: str, epochs: int) -> bool:
     out.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(exported, out)
 
-    old_score, new_score = score(old_path, old_class, test), score(out, name, test)
-    print(f"Test frames: {len(test)}. In use: AP50 {old_score:.3f}. New: AP50 {new_score:.3f}.")
-    if new_score < old_score + MARGIN:
+    results = []
+    for path, class_name in ((old_path, old_class), (out, name)):
+        predictions, truths = predict(path, class_name, test)
+        results.append((ap50(predictions, truths), *at_alert_score(predictions, truths)))
+    for title, (ap, recall, false) in zip(("In use", "New"), results):
+        print(f"{title}: AP50 {ap:.3f}, found {recall:.0%}, {false} false boxes "
+              f"on {len(test)} test frames.")
+    if not passes(*results):
         out.unlink()
         print("The new model is not better. Nothing changed.")
         return False
-    registry.promote(name, out, new_score, old_score)
-    print(f"Promoted {out.name}. Restart the backend to use it.")
+    registry.set_candidate(name, out, results[1][0], results[0][0])
+    print(f"{out.name} passed. It now runs silently beside the current one; approve it "
+          "on the Training page.")
     return True
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--object", required=True, help="object name, e.g. safety_helmet")
+    parser.add_argument("--object", help="object name, e.g. safety_helmet")
+    parser.add_argument("--all", action="store_true", help="every safety item with enough labels")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--rollback", action="store_true", help="go back to the previous model")
     args = parser.parse_args(argv)
-    if not args.object.replace("_", "").isalnum():
+    if args.all:
+        done = [run(name, args.epochs) for name in safety.ITEMS]
+        return 0 if any(done) else 1
+    if not args.object or not args.object.replace("_", "").isalnum():
         parser.error("object names are letters, digits and underscores")
     if args.rollback:
         now = registry.rollback(args.object)

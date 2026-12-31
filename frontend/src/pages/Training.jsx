@@ -15,7 +15,9 @@ async function api(path, options) {
 
 // One frame: drag to draw a box around every object the list names
 function Labeller({ sample, onDone }) {
-  const start = () => (sample.labels ?? sample.proposed ?? []).map(({ object, box }) => ({ object, box }))
+  // blind frames start empty: they check the labellers, so must not be led by them
+  const start = () => (sample.labels ?? (sample.blind ? [] : sample.auto?.labels ?? sample.proposed) ?? [])
+    .map(({ object, box }) => ({ object, box }))
   const [boxes, setBoxes] = useState(start)
   const [object, setObject] = useState(sample.objects[0] || '')
   const [drag, setDrag] = useState(null)
@@ -56,6 +58,8 @@ function Labeller({ sample, onDone }) {
       <p className="ov-card-note">
         {sample.camera_name || `Camera ${sample.camera_id}`} · {new Date(sample.created * 1000).toLocaleString()}
         {sample.review === 'false' && ' · marked as a false alert'}
+        {sample.blind && sample.labels == null && ' · blind check: draw everything you see'}
+        {!sample.blind && sample.labels == null && sample.auto && ' · suggested by Claude, please check'}
       </p>
       <div
         ref={stage}
@@ -132,6 +136,24 @@ function Training({ onOpenAlerts }) {
   }, [load])
 
   const sample = queue?.items[0]
+  const labelling = status?.labelling
+
+  async function act(path) {
+    try {
+      const response = await fetch(`/api/learning${path}`, { method: 'POST' })
+      const body = await response.json().catch(() => ({}))
+      await load()
+      if (!response.ok) setError(body.detail || 'That did not work')
+    } catch {
+      setError('The server could not be reached')
+    }
+  }
+
+  useEffect(() => {
+    if (!labelling?.running) return undefined
+    const timer = setTimeout(load, 3000)
+    return () => clearTimeout(timer)
+  }, [labelling, load])
 
   return (
     <section className="tr-page">
@@ -146,13 +168,25 @@ function Training({ onOpenAlerts }) {
       {error && <p className="tr-error">{error}</p>}
 
       <div className="tr-tools">
-        {['unlabelled', 'labelled'].map(value => (
+        {['unlabelled', 'claude', 'labelled'].map(value => (
           <button key={value} type="button" className={`tr-chip ${state === value ? 'on' : ''}`} onClick={() => setState(value)}>
-            {value === 'unlabelled' ? 'To label' : 'Labelled'}
+            {{ unlabelled: 'To label', claude: 'Done by Claude', labelled: 'Labelled' }[value]}
           </button>
         ))}
         {queue && <span className="ov-card-note">{queue.total} frames</span>}
       </div>
+
+      {labelling && (
+        <div className="tr-tools">
+          <button type="button" className="tr-save" disabled={labelling.running || !labelling.waiting} onClick={() => act('/autolabel')}>
+            {labelling.running ? `Claude is labelling ${labelling.done} of ${labelling.total}` : labelling.waiting ? `Label ${labelling.waiting} waiting frames now` : 'Nothing waiting for Claude'}
+          </button>
+          <span className="ov-card-note">
+            Claude labels new frames by itself: {labelling.today} of {labelling.limit} used today. Cut-outs of people and items are sent to it. Your part is the To label list.
+          </span>
+          {labelling.error && <span className="tr-error">{labelling.error}</span>}
+        </div>
+      )}
 
       {sample ? (
         <Labeller key={sample.id} sample={sample} onDone={load} />
@@ -166,20 +200,37 @@ function Training({ onOpenAlerts }) {
         <article className="ov-card">
           <p className="ov-card-label">Detectors</p>
           <table className="tr-table">
-            <thead><tr><th>Object</th><th>To train on</th><th>To test on</th><th>In use</th></tr></thead>
+            <thead><tr><th>Object</th><th>To train on</th><th>To test on</th><th>Claude agreed</th><th>In use</th><th>New model</th></tr></thead>
             <tbody>
               {status.objects.map(row => (
                 <tr key={row.object}>
                   <td>{readable(row.object)}</td>
                   <td>{row.train} of {row.need_train}</td>
                   <td>{row.test} of {row.need_test}</td>
+                  <td>
+                    {row.checks ? `${row.agreed} of ${row.checks} checks` : 'not checked'}
+                    {row.trusted ? ' (used for training)' : ''}
+                  </td>
                   <td>{row.model ? `Trained here (AP50 ${row.score?.toFixed(2) ?? '-'})` : 'General detector'}</td>
+                  <td>
+                    {row.candidate ? (
+                      <>
+                        AP50 {row.candidate.beat.toFixed(2)} → {row.candidate.score.toFixed(2)}. Tried live on{' '}
+                        {row.candidate.frames} of {status.need_shadow}: {row.candidate.more} frames with more boxes,{' '}
+                        {row.candidate.fewer} with fewer.{' '}
+                        <button type="button" className="tr-chip" disabled={row.candidate.frames < status.need_shadow} onClick={() => act(`/candidates/${row.object}/approve`)}>
+                          Use it
+                        </button>{' '}
+                        <button type="button" className="tr-chip" onClick={() => act(`/candidates/${row.object}/reject`)}>Discard</button>
+                      </>
+                    ) : '-'}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
           <p className="ov-card-note">
-            Once a row has enough frames, run on the server: python -m app.learning.train --object NAME
+            Claude's labels train an item once {status.need_checks} blind checks agree. Once a row has enough frames, run on the server: python -m app.learning.train --all
           </p>
         </article>
       )}
